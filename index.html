@@ -10060,9 +10060,24 @@ async function renderProCatalogue() {
         <div class="biblio-name">${item.coloris}</div>
         <div class="biblio-finition">${item.finition}</div>
         <div class="biblio-prix">${prixRows}</div>
+        ${dimsMaxHtml(item.mat, item.matLabel)}
       </div>
     </div>`;
   }).join('');
+}
+
+// Dimension maximale d'une pièce d'un seul tenant : tranche saisie en admin (calepinage), moins la bordure
+function pierreNaturelle(mat, label) {
+  return /granit|marbre|quartzite/i.test((mat || '') + ' ' + (label || ''));
+}
+function dimsMaxHtml(mat, label) {
+  const d = getTrancheDims(mat);
+  if (!d) return '';
+  const l = Math.max(d.l, d.w) - 2 * CALEP_BORDURE, w = Math.min(d.l, d.w) - 2 * CALEP_BORDURE;
+  return `<div style="margin-top:8px;padding-top:7px;border-top:1px solid var(--cream-dark);font-size:.74rem;color:var(--stone-light);line-height:1.45;">
+    Pièce max d'un seul tenant : <strong style="color:var(--stone);">${l} × ${w} mm</strong>
+    ${pierreNaturelle(mat, label) ? '<br><em>Pierre naturelle : dimensions indicatives, elles varient selon le coloris et le bloc d\'extraction.</em>' : ''}
+  </div>`;
 }
 
 // ─── MIGRATION : Recalcul totalHT/TTC pour tous les devis pro ────────────────
