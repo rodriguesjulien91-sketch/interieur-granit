@@ -2889,6 +2889,7 @@ function setupCatalogueListener() {
     snap.forEach(doc => {
       if (doc.id === 'overrides')         catalogueOverrides  = doc.data() || {};
       if (doc.id === 'custom_materials')  customMaterials     = doc.data() || {};
+      if (doc.id === 'mat_labels')        matLabelsOverrides  = doc.data() || {};
       if (doc.id === 'faconnage') {
         const d = doc.data() || {};
         faconnageOverrides = { deleted: d.deleted||[], pv: d.pv||{}, custom: d.custom||[] };
@@ -9346,16 +9347,52 @@ document.getElementById('modal-commande').addEventListener('click', function(e) 
 
 async function loadCatalogueOverrides() {
   try {
-    const [ovSnap, matSnap] = await Promise.all([
+    const [ovSnap, matSnap, lblSnap] = await Promise.all([
       fbDb.collection('catalogue').doc('overrides').get(),
-      fbDb.collection('catalogue').doc('custom_materials').get()
+      fbDb.collection('catalogue').doc('custom_materials').get(),
+      fbDb.collection('catalogue').doc('mat_labels').get()
     ]);
     catalogueOverrides = ovSnap.exists ? (ovSnap.data() || {}) : {};
     customMaterials    = matSnap.exists ? (matSnap.data() || {}) : {};
+    matLabelsOverrides = lblSnap.exists ? (lblSnap.data() || {}) : {};
     applyCatalogueOverrides();
   } catch(e) {
     console.warn('Erreur chargement catalogue:', e);
   }
+}
+
+// Noms des matériaux de base renommés par l'admin (catalogue/mat_labels) ; les matériaux personnalisés gardent leur nom dans custom_materials
+let matLabelsOverrides = {};
+let matLabelsBase = null;
+function appliquerNomsMateriaux() {
+  if (!matLabelsBase) { matLabelsBase = {}; for (const [k, v] of Object.entries(PRIX.materiaux)) if (!customMaterials[k]) matLabelsBase[k] = v.label; }
+  for (const [k, base] of Object.entries(matLabelsBase)) {
+    if (PRIX.materiaux[k]) PRIX.materiaux[k].label = (matLabelsOverrides[k] || '').trim() || base;
+  }
+  for (const [k, cm] of Object.entries(customMaterials)) if (PRIX.materiaux[k]) PRIX.materiaux[k].label = cm.label;
+  // Libellés du sélecteur de matériau du formulaire
+  document.querySelectorAll('#materiau option').forEach(o => { if (PRIX.materiaux[o.value]?.label) o.textContent = PRIX.materiaux[o.value].label; });
+}
+
+async function renommerMateriau(mat) {
+  const actuel = PRIX.materiaux[mat]?.label || customMaterials[mat]?.label || mat;
+  const saisi = prompt('Nouveau nom du matériau (laisser vide pour revenir au nom d\'origine) :', actuel);
+  if (saisi === null) return;
+  const nom = saisi.trim();
+  try {
+    if (customMaterials[mat]) {
+      if (!nom) { alert('Un matériau personnalisé doit avoir un nom.'); return; }
+      customMaterials[mat].label = nom;
+      await fbDb.collection('catalogue').doc('custom_materials').set({ [mat]: customMaterials[mat] }, { merge: true });
+    } else {
+      if (nom && nom !== matLabelsBase?.[mat]) matLabelsOverrides[mat] = nom; else delete matLabelsOverrides[mat];
+      await fbDb.collection('catalogue').doc('mat_labels').set(matLabelsOverrides);
+    }
+  } catch (e) { alert('Erreur lors de l\'enregistrement : ' + e.message); return; }
+  appliquerNomsMateriaux();
+  if (typeof updateMateriauxSelects === 'function') updateMateriauxSelects();
+  renderCatalogueTab();
+  showCatalogueToast('✓ Matériau renommé');
 }
 
 function applyCatalogueOverrides() {
@@ -9372,6 +9409,8 @@ function applyCatalogueOverrides() {
       PRIX.materiaux[matKey] = { label: matData.label, epaisseurs: {} };
     }
   }
+
+  appliquerNomsMateriaux();
 
   // Appliquer les overrides de coloris sur COLORIS_DATA
   for (const [mat, colorisMap] of Object.entries(catalogueOverrides)) {
@@ -9498,6 +9537,7 @@ function renderCatalogueTab() {
       <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--cream-dark);margin-bottom:14px;">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span style="font-family:'Cormorant Garamond',serif;font-size:1.1rem;font-weight:300;">${label}</span>
+          <button class="btn btn-secondary btn-sm" style="padding:3px 9px;font-size:.7rem;" title="Renommer ce matériau" onclick="renommerMateriau('${mat}')">✏️ Renommer</button>
           <span style="font-size:.75rem;color:var(--stone-light);">${Object.keys(cols).length} coloris</span>
           ${badges}
         </div>
