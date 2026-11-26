@@ -5568,6 +5568,15 @@ function updatePriceBadge() {
     const epTxt = ep ? ` — ${ep} mm` : '';
     document.getElementById('price-badge-text').textContent = `${label}${epTxt} : ${prixTxt}`;
   } else { badge.style.display = 'none'; }
+  // Dimension maximale d'une pièce pour le matériau choisi (même information que le catalogue)
+  let dimsInfo = document.getElementById('dims-max-info');
+  if (!dimsInfo && badge?.parentNode) {
+    dimsInfo = document.createElement('div');
+    dimsInfo.id = 'dims-max-info';
+    dimsInfo.style.cssText = 'margin-top:8px;max-width:520px;';
+    badge.parentNode.insertBefore(dimsInfo, badge.nextSibling);
+  }
+  if (dimsInfo) dimsInfo.innerHTML = mat ? dimsMaxHtml(mat, PRIX.materiaux[mat]?.label || '') : '';
 }
 
 function syncEpaisseur() {
