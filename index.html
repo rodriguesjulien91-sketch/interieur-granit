@@ -2514,6 +2514,13 @@ function getColorisPrixDirect(mat, coloris, ep, finition) {
 }
 
 // Coût d'achat catalogue complet : surface d'une tranche fournisseur (m²)
+// Gamme courte : prix au m², sans chute ni calepinage. Matériaux de base « gc-… » ou matériaux ajoutés dans le groupe Gamme Courte
+function estGammeCourte(mat) {
+  if (!mat) return false;
+  if (String(mat).startsWith('gc-')) return true;
+  const cm = (typeof customMaterials !== 'undefined') ? customMaterials?.[mat] : null;
+  return !!(cm && /gamme\s*courte/i.test(cm.group || ''));
+}
 const SURFACE_TRANCHE = 4.2;
 // Petite tolérance : 8,4 / 4,2 en flottant peut donner 2,0000000001 et compter une tranche de trop
 function nbTranchesPour(surface, st) { return Math.ceil(surface / (st || SURFACE_TRANCHE) - 1e-9); }
@@ -2663,7 +2670,7 @@ function calepinerCalcul(pieces, dims) {
 }
 // Nombre de tranches retenu pour le coût d'achat : forcé > calepinage > surface ÷ surface de tranche
 function trancheInfo(q, surf) {
-  if ((q.materiau || '').startsWith('gc-')) return null;
+  if (estGammeCourte(q.materiau)) return null;
   const dims = getTrancheDims(q.materiau);
   const st = surfaceTranche(q.materiau);
   const pieces = dims ? piecesDuDevis(q) : null;
@@ -3422,7 +3429,7 @@ function calcCoutsFournisseurs(q) {
   const surfPlans = surfPlansQ(q);
   const surfCred  = surfCredQ(q);
   const surf = surfPlans + surfCred;
-  const isGC = (q.materiau||'').startsWith('gc-');
+  const isGC = estGammeCourte(q.materiau);
   const ti = trancheInfo(q, surf);
 
   // Coût matériau : crédences en 12mm ont un PA différent
@@ -5589,7 +5596,7 @@ function updateEpaisseurCredBlock() {
   const ep  = document.getElementById('epaisseur').value;
   const coloris = document.getElementById('coloris').value;
   const finition = document.getElementById('finition').value;
-  const isGC = mat && mat.startsWith('gc-');
+  const isGC = mat && estGammeCourte(mat);
   const isDirect = quoteMode === 'direct';
   const block = document.getElementById('epaisseur-cred-block');
   if (!block) return;
@@ -5619,7 +5626,7 @@ function updateEpaisseurCredBlock() {
 // Prix crédence/m² selon épaisseur choisie pour crédences
 function getPrixCred(mat, coloris, epPlan, finition) {
   const epCredEl = document.getElementById('epaisseur-cred');
-  const isGC = mat && mat.startsWith('gc-');
+  const isGC = mat && estGammeCourte(mat);
   const isDirect = quoteMode === 'direct';
   const block = document.getElementById('epaisseur-cred-block');
   const blockVisible = block && block.style.display !== 'none';
@@ -8677,7 +8684,7 @@ function aGetPrix(mat, coloris, finition, epaisseur) {
 //   avec chute = (nb_tranches × SURFACE_TRANCHE) - surface
 function calcCoutAchat(mat, surface, prixM2, nbTranchesImpose) {
   if (!prixM2 || !surface) return null;
-  const isGC = mat.startsWith('gc-');
+  const isGC = estGammeCourte(mat);
   if (isGC) {
     // Gamme courte : prix simple au m²
     return surface * prixM2;
@@ -8708,7 +8715,7 @@ function updateMargeCell(cellId, r) {
   const cell = document.getElementById(cellId);
   if (!cell) return;
   if (r.prixAchat && r.prixVente) {
-    const surfEx = r.mat.startsWith('gc-') ? 1 : surfaceTranche(r.mat);
+    const surfEx = estGammeCourte(r.mat) ? 1 : surfaceTranche(r.mat);
     const cout = calcCoutAchat(r.mat, surfEx, r.prixAchat);
     const pv = r.prixVente * surfEx;
     const pct = ((pv - cout) / pv * 100);
@@ -8725,7 +8732,7 @@ function renderTranchesDims() {
   const el = document.getElementById('tranches-dims');
   if (!el) return;
   const mats = { ...(PRIX.materiaux || {}), ...(typeof customMaterials !== 'undefined' ? customMaterials : {}) };
-  const rows = Object.entries(mats).filter(([k]) => !k.startsWith('gc-')).map(([k, m]) => {
+  const rows = Object.entries(mats).filter(([k]) => !estGammeCourte(k)).map(([k, m]) => {
     const d = appCache._tranches?.[k] || {};
     const inp = (f, v) => `<input type="number" min="0" step="1" value="${v || ''}" placeholder="mm" style="width:90px;padding:5px 7px;font-size:.8rem;" onchange="saveTrancheDim('${k}','${f}',this.value)">`;
     return `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--cream-dark);font-size:.82rem;flex-wrap:wrap;">
@@ -8972,7 +8979,7 @@ async function renderAchatsTab() {
       mCell.id = 'marge_' + eid;
       mCell.style.cssText = 'font-size:.75rem;padding:4px 6px;font-weight:500;';
       if (r.prixAchat && r.prixVente) {
-        const surfEx = r.mat.startsWith('gc-') ? 1 : surfaceTranche(r.mat);
+        const surfEx = estGammeCourte(r.mat) ? 1 : surfaceTranche(r.mat);
         const cout = calcCoutAchat(r.mat, surfEx, r.prixAchat);
         const pv = r.prixVente * surfEx;
         const pct = ((pv - cout) / pv * 100);
