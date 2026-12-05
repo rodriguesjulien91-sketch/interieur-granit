@@ -2243,6 +2243,8 @@ function getColorisFinitionData(mat, coloris, finition) {
 // Compte dont le coefficient s'applique aux prix du formulaire : le cuisiniste connecté,
 // ou le cuisiniste dont l'admin édite le devis (pour voir exactement ses prix)
 let cuisinisteEdite = null;
+// Devis d'origine d'une copie « après métré » créée par l'admin (null sinon)
+let devisApresMetreSource = null;
 function coeffFormulaire() {
   const compte = cuisinisteEdite || (currentUser?.role === 'pro' ? currentUser : null);
   return (compte?.coeffVenteActif && compte?.coeffVente > 1) ? compte.coeffVente : 1;
@@ -3781,7 +3783,7 @@ async function showQuoteDetail(id) {
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;">
       <h3 style="font-family:'Cormorant Garamond',serif;font-size:1.2rem;font-weight:300;color:var(--gold);margin:0;">Détail — ${clientName}</h3>
       <div style="display:flex;gap:12px;align-items:center;">
-        <button class="btn btn-gold btn-sm" title="Ajuster le devis du cuisiniste (après métré…) : il garde son statut, son cuisiniste et son coefficient" onclick="closeDrawer();loadQuoteIntoForm('${id}', false)">✏️ Éditer le devis</button>
+        <button class="btn btn-gold btn-sm" title="Crée une copie ajustée (devis après métré) sur le compte du cuisiniste ; le devis d'origine reste inchangé" onclick="closeDrawer();loadQuoteIntoForm('${id}', true, true)">✏️ Éditer le devis</button>
         ${badgeRevente(q)}
         <select class="status-select" onchange="updateQuoteStatus('${id}',this.value)">
           <option value="nouveau" ${q.status==='nouveau'?'selected':''}>Nouvelle</option>
@@ -5171,6 +5173,7 @@ function removeFormCustomLine(idx) {
 function startNewQuote() {
   quoteMode = 'pro';
   cuisinisteEdite = null;
+  devisApresMetreSource = null;
   setTimeout(() => { majBlocPrixPro(); const p = document.getElementById('prixpro-check'); if (p) { p.checked = false; p.disabled = false; } }, 0);
   setTimeout(() => { majBlocRevente(); const e = document.getElementById('revente-coeff'); if (e) e.value = currentUser?.coeffReventeDefaut ? String(currentUser.coeffReventeDefaut).replace('.', ',') : ''; const t = document.getElementById('revente-tva'); if (t) t.value = '10'; }, 0);
   currentEditingQuoteId = null;
@@ -5196,6 +5199,7 @@ function startNewQuote() {
 function startDirectQuote() {
   quoteMode = 'direct';
   cuisinisteEdite = null;
+  devisApresMetreSource = null;
   currentEditingQuoteId = null;
   resetFormFields();
   currentStep = 1;
@@ -5215,6 +5219,7 @@ function startDirectQuote() {
 
 function backFromForm() {
   cuisinisteEdite = null;
+  devisApresMetreSource = null;
   if (quoteMode === 'direct') {
     showAdminView();
     switchTab('direct');
@@ -5230,12 +5235,13 @@ function backFromForm() {
   }
 }
 
-function loadQuoteIntoForm(quoteId, isDuplicate) {
+function loadQuoteIntoForm(quoteId, isDuplicate, apresMetre) {
   const db = getDB();
   const q = db.quotes.find(x => x.id === quoteId);
   if (!q) return;
   quoteMode = q.type === 'direct' ? 'direct' : 'pro';
   currentEditingQuoteId = isDuplicate ? null : quoteId;
+  devisApresMetreSource = (apresMetre && currentUser?.role === 'admin' && quoteMode === 'pro') ? quoteId : null;
   // Admin qui édite le devis d'un cuisiniste : tous les prix du formulaire avec le coefficient de ce cuisiniste
   cuisinisteEdite = (currentUser?.role === 'admin' && quoteMode === 'pro')
     ? (db.users[q.proEmail] || null) : null;
@@ -5244,7 +5250,8 @@ function loadQuoteIntoForm(quoteId, isDuplicate) {
   // Étape 1 — Client
   const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v||''; };
   setV('civilite', q.client?.civilite);
-  setV('nom-client', q.client?.nom);
+  const _mention = ' (devis après métré)';
+  setV('nom-client', devisApresMetreSource && !String(q.client?.nom || '').includes(_mention.trim()) ? (q.client?.nom || '') + _mention : q.client?.nom);
   setV('prenom-client', q.client?.prenom);
   setV('tel-client', q.client?.tel);
   setV('email-client', q.client?.email);
@@ -5252,7 +5259,7 @@ function loadQuoteIntoForm(quoteId, isDuplicate) {
   setV('cp', q.client?.cp);
   setV('ville', q.client?.ville);
   setV('date-pose', q.client?.datePose);
-  setV('ref-chantier', isDuplicate ? '' : q.client?.ref);
+  setV('ref-chantier', isDuplicate && !devisApresMetreSource ? '' : q.client?.ref);
 
   // Étape 2 — Matériau
   setV('materiau', q.materiau);
@@ -5339,7 +5346,7 @@ function loadQuoteIntoForm(quoteId, isDuplicate) {
   if (quoteMode === 'direct') {
     document.getElementById('banner-societe').textContent = 'Intérieur Granit';
   } else {
-    document.getElementById('banner-societe').textContent = (editeAdminPro ? '✏️ Édition admin — ' : '') + (titulaire.societe || q.proSociete || '');
+    document.getElementById('banner-societe').textContent = (editeAdminPro ? (devisApresMetreSource ? '📐 Devis après métré — ' : '✏️ Édition admin — ') : '') + (titulaire.societe || q.proSociete || '');
   }
   document.getElementById('banner-contact').textContent = [titulaire.prenom, titulaire.nom].filter(Boolean).join(' ');
   document.getElementById('banner-email').textContent = titulaire.email || '';
@@ -5961,8 +5968,8 @@ function buildSummary() {
   let { lines, totalHT, tva } = computePrice();
   // Admin qui édite le devis d'un cuisiniste : afficher le calcul réellement enregistré
   // (coefficient du cuisiniste, TVA appliquée), pas les prix catalogue de l'admin
-  const _orig = (currentUser?.role === 'admin' && quoteMode !== 'direct' && currentEditingQuoteId)
-    ? getDB().quotes.find(x => x.id === currentEditingQuoteId) : null;
+  const _orig = (currentUser?.role === 'admin' && quoteMode !== 'direct' && (currentEditingQuoteId || devisApresMetreSource))
+    ? getDB().quotes.find(x => x.id === (currentEditingQuoteId || devisApresMetreSource)) : null;
   if (_orig && totalHT !== null) {
     const cp = computePrice();
     const chantType = document.getElementById('chant').value;
@@ -6177,10 +6184,13 @@ function submitQuote(action) {
     // Édition d'un devis existant : il reste au cuisiniste qui l'a créé (même si c'est l'admin qui édite)
     const original = isEdit ? db.quotes.find(x => x.id === currentEditingQuoteId) : null;
     const isAdmin = currentUser?.role === 'admin';
-    if (original && !isDirect && original.proEmail) {
-      quoteData.proEmail = original.proEmail;
-      quoteData.proSociete = original.proSociete;
+    const sourceApresMetre = (!isEdit && isAdmin && devisApresMetreSource) ? db.quotes.find(x => x.id === devisApresMetreSource) : null;
+    const proprio = original || sourceApresMetre;
+    if (proprio && !isDirect && proprio.proEmail) {
+      quoteData.proEmail = proprio.proEmail;
+      quoteData.proSociete = proprio.proSociete;
     }
+    if (sourceApresMetre) quoteData.apresMetreDe = sourceApresMetre.id;
     // Le cuisiniste ne voit pas la remise : il ne doit pas l'effacer en modifiant son devis
     if (original && !isAdmin) quoteData.remise = original.remise ?? null;
     // Admin qui ajuste un devis validé (après métré) : le statut reste celui de la commande
@@ -6223,6 +6233,7 @@ function submitQuote(action) {
 
     currentEditingQuoteId = null;
     cuisinisteEdite = null;
+  devisApresMetreSource = null;
 
     // Naviguer vers la bonne vue
     if (isDirect) {
