@@ -471,6 +471,7 @@ textarea { resize: vertical; min-height: 80px; }
     <!-- Tabs -->
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0;">
       <div class="tabs" style="border-bottom:none;margin-bottom:0;flex:1;">
+        <button class="tab-btn" onclick="switchTab('tdb')">📊 Tableau de bord</button>
         <button class="tab-btn active" onclick="switchTab('clients')">Clients professionnels</button>
         <button class="tab-btn" onclick="switchTab('quotes')">Tous les chiffrages</button>
         <button class="tab-btn" onclick="switchTab('direct')">Devis particuliers</button>
@@ -597,6 +598,9 @@ textarea { resize: vertical; min-height: 80px; }
         </div>
       </div>
     </div>
+
+    <!-- Tab : Tableau de bord -->
+    <div id="tab-tdb" class="tab-content"><div id="tdb-root"></div></div>
 
     <!-- Tab : Prix d'achat -->
     <div id="tab-achats" class="tab-content">
@@ -3487,7 +3491,9 @@ function buildCoutsSection(q) {
   if (!(currentUser && currentUser.role === 'admin')) return '';
   const cf = calcCoutsFournisseurs(q);
   if (!cf) return '';
-  const { pa, surfPlans, surfCred, surf, isGC, ti, paCred12, coutMat, nbTranches, chute, lignes, coutTotal } = cf;
+  const { pa, surfPlans, surfCred, surf, isGC, ti, paCred12, coutMat, nbTranches, chute, lignes, coutTotal: coutCalc } = cf;
+  const coutManuel = q.coutFournisseurManuel != null;
+  const coutTotal = coutManuel ? q.coutFournisseurManuel : coutCalc;
   const t = computeQuoteTotals(q);
   const pv = t.htNet || 0;
   if (!pv) return '';
@@ -3547,7 +3553,9 @@ function buildCoutsSection(q) {
   }
   const rem = t.remiseAmt > 0 ? ' (apres remise - '+fmtEUR(t.remiseAmt)+')' : '';
   h += '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #ede6d6;">';
-  h += ln('Cout total fournisseurs', fmtEUR(coutTotal));
+  if (coutManuel) { h += ln('Coût calculé par le site', '<s>' + fmtEUR(coutCalc) + '</s>'); h += ln('Coût réel fournisseurs (facture usine) ✋', fmtEUR(coutTotal)); }
+  else h += ln('Cout total fournisseurs', fmtEUR(coutTotal));
+  h += '<div style="text-align:right;margin:4px 0;"><button class="btn btn-sm btn-secondary" onclick="tdbModifierCout(\'' + q.id + '\')">✏️ Coût réel usine</button></div>';
   h += '<div style="'+R+'"><span style="'+DK+'">Prix de vente HT'+rem+'</span><span style="'+DV+'">'+fmtEUR(pv)+'</span></div>';
   h += '<div style="display:flex;justify-content:space-between;padding:6px 0;font-size:.85rem;"><span style="color:#1a1814;font-weight:600;">Marge brute</span><span style="font-weight:700;color:'+col+';">'+fmtEUR(marge)+' ('+pct.toFixed(1)+'%)</span></div>';
   // Répartition : services (livraison, pose, prise de cote = 100 % marge) / produits (le reste, remise incluse)
@@ -3925,7 +3933,7 @@ function statusTag(status, q, vueCuisiniste) {
 }
 
 function switchTab(tab) {
-  const tabs = ['clients','quotes','direct','coeff','visuels','achats','catalogue'];
+  const tabs = ['tdb','clients','quotes','direct','coeff','visuels','achats','catalogue'];
   document.querySelectorAll('.tab-btn').forEach((b,i) => b.classList.toggle('active', tabs[i]===tab));
   tabs.forEach(t => {
     const el = document.getElementById('tab-'+t);
@@ -3936,6 +3944,410 @@ function switchTab(tab) {
   if (tab === 'visuels') renderVisuelsTab();
   if (tab === 'achats') { aLoaded = false; renderAchatsTab(); fLoaded = false; renderFaconnageTab(); }
   if (tab === 'catalogue') renderCatalogueTab();
+  if (tab === 'tdb') renderTableauDeBord();
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  TABLEAU DE BORD (admin)
+// ═══════════════════════════════════════════════════════════════
+let tdbAnnee = new Date().getFullYear();
+let tdbFiltre = 'tous';
+let tdbMoisOuvert = null;
+let tdbLignesManuelles = null; // chargé depuis settings/tableau_bord
+
+const TDB_MOIS = ['Janv.','Févr.','Mars','Avr.','Mai','Juin','Juil.','Août','Sept.','Oct.','Nov.','Déc.'];
+const tdbEur = v => (Math.round((v||0)*100)/100).toLocaleString('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' €';
+const tdbR2 = v => Math.round((v||0)*100)/100;
+
+function tdbEstPro(q) { return !!(q.proEmail && q.type !== 'direct'); }
+function tdbClient(q) {
+  const c = [q.client?.prenom, q.client?.nom].filter(Boolean).join(' ') || q.nomClient || '—';
+  return tdbEstPro(q) ? (q.proSociete || q.proEmail) + ' — ' + c : c;
+}
+let tdbRecherche = '';
+const tdbNorm = t => String(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+function tdbPasseRecherche(q) {
+  if (!tdbRecherche) return true;
+  const txt = tdbNorm([q.client?.prenom, q.client?.nom, q.nomClient, q.proSociete, q.refChantier, q.numFac, q.client?.ville].join(' '));
+  return tdbNorm(tdbRecherche).split(/\s+/).filter(Boolean).every(m => txt.includes(m));
+}
+function tdbChercher(v) {
+  tdbRecherche = v;
+  clearTimeout(tdbChercher._t);
+  tdbChercher._t = setTimeout(async () => {
+    const el = document.getElementById('tdb-search'); const pos = el ? el.selectionStart : null;
+    await renderTableauDeBord();
+    const n = document.getElementById('tdb-search'); if (n) { n.focus(); if (pos != null) n.setSelectionRange(pos, pos); }
+  }, 250);
+}
+function tdbPasseFiltre(q) {
+  if (!tdbPasseRecherche(q)) return false;
+  if (tdbFiltre === 'tous') return true;
+  if (tdbFiltre === 'pro') return tdbEstPro(q);
+  if (tdbFiltre === 'part') return !tdbEstPro(q);
+  return q.proEmail === tdbFiltre && tdbEstPro(q);
+}
+// Montant HT facturé au client (même base que les factures)
+function tdbHtFacture(q) {
+  if (q.totalHTNet && q.type === 'direct') return tdbR2(q.totalHTNet);
+  return tdbR2(computeQuoteTotals(q).htNet);
+}
+function tdbAcomptesHT(q) {
+  const t = computeQuoteTotals(q);
+  return (q.facturesAcompte || []).filter(fa => fa.montant > 0).map(fa => ({
+    num: fa.num, iso: fa.dateISO,
+    ht: tdbR2(fa.montantHT != null ? fa.montantHT : fa.montant / (1 + (fa.tva != null ? fa.tva/100 : t.tvaRate)))
+  }));
+}
+function tdbDateFacture(q) {
+  if (q.factureDateISO) return q.factureDateISO;
+  if (['facture','cloture'].includes(q.status)) return null; // facturé mais non daté
+  return undefined;
+}
+// Toutes les écritures de CA (factures finales + acomptes + lignes manuelles)
+function tdbEcritures() {
+  const db = getDB(); const out = []; const nonDates = [];
+  (db.quotes || []).forEach(q => {
+    if (!tdbPasseFiltre(q)) return;
+    const acs = tdbAcomptesHT(q);
+    // Les acomptes ne comptent pas dans le CA : seule la facture finale (montant total HT) compte
+    const d = tdbDateFacture(q);
+    if (d === null) { nonDates.push(q); return; }
+    if (d) {
+      const solde = tdbHtFacture(q);
+      out.push({ iso: d, ht: solde, type: 'Facture ' + (q.numFac||''), q });
+    }
+  });
+  if (tdbFiltre === 'tous' && !tdbRecherche) (tdbLignesManuelles || []).forEach((l,i) => out.push({ iso: l.date, ht: tdbR2(l.ht), type: 'Saisie manuelle', libelle: l.libelle, manuelIdx: i }));
+  return { out, nonDates };
+}
+function tdbCarnet() {
+  return (getDB().quotes || []).filter(q => tdbPasseFiltre(q) && q.status === 'commande' && !q.factureDateISO).map(q => {
+    return { q, reste: tdbHtFacture(q), pose: q.commande?.dateInstall || '' };
+  });
+}
+
+let tdbCharges = null;
+async function tdbChargerManuel() {
+  if (tdbLignesManuelles !== null && tdbCharges !== null) return;
+  try {
+    const d = await fbDb.collection('settings').doc('tableau_bord').get();
+    tdbLignesManuelles = (d.exists && d.data().lignes) || [];
+    tdbCharges = (d.exists && d.data().charges) || [];
+  } catch (e) { console.error(e); tdbLignesManuelles = []; tdbCharges = []; }
+}
+async function tdbSauverManuel() {
+  await fbDb.collection('settings').doc('tableau_bord').set({ lignes: tdbLignesManuelles, charges: tdbCharges }, { merge: true });
+}
+
+// Marge d'un dossier : HT facturé − coûts fournisseurs − rétrocommission
+function tdbMarge(q) {
+  const ht = tdbHtFacture(q);
+  let cf = null; try { cf = calcCoutsFournisseurs(q); } catch (e) {}
+  let retro = 0;
+  const pro = tdbEstPro(q) ? (getDB().users?.[q.proEmail] || {}) : null;
+  if (pro && pro.coeffVenteActif && pro.coeffVente > 1 && !pro.modeCoeffRevente && q.remise?.source !== 'prixPro') {
+    const base = tdbR2(ht - (servicesHtDevis(q) || 0));
+    retro = tdbR2(base - base / pro.coeffVente);
+  }
+  if (q.coutFournisseurManuel != null) {
+    const cout = tdbR2(q.coutFournisseurManuel);
+    return { ht, cout, retro, marge: tdbR2(ht - cout - retro), manuel: true, coutCalc: cf ? tdbR2(cf.coutTotal) : null };
+  }
+  if (!cf) return { ht, cout: null, retro, marge: null };
+  const cout = tdbR2(cf.coutTotal);
+  return { ht, cout, retro, marge: tdbR2(ht - cout - retro) };
+}
+
+const TDB_CAT_CHARGES = ['Loyer','Véhicule / carburant','Salaires','Sous-traitance','Assurances','Matériel / outillage','Marketing','Comptabilité / banque','Téléphone / logiciels','Autre'];
+
+function tdbChargesHT(c) { return tdbR2(c.ttc / (1 + (c.tva ?? 20) / 100)); }
+
+function tdbStyles() {
+  if (document.getElementById('tdb-css')) return;
+  const st = document.createElement('style'); st.id = 'tdb-css';
+  st.textContent = `
+  #tdb-root{--ink:#2b2620;--mut:#8a7f72;--line:#ece5da;--bg:#faf7f2;--acc:#9c6b3c;--acc2:#d9c3a5;--ok:#2e7d4f;--ko:#b3392f;--card:#fff;color:var(--ink);font-variant-numeric:tabular-nums;}
+  #tdb-root .t-head{display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px;margin-bottom:18px;}
+  #tdb-root .t-title{font-size:1.5rem;font-weight:700;margin:0;letter-spacing:-.01em;}
+  #tdb-root .t-sub{color:var(--mut);font-size:.82rem;margin-top:2px;}
+  #tdb-root .t-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+  #tdb-root .t-year{display:flex;align-items:center;border:1px solid var(--line);border-radius:8px;background:var(--card);}
+  #tdb-root .t-year button{border:0;background:none;padding:6px 10px;cursor:pointer;color:var(--mut);font-size:1rem;}
+  #tdb-root .t-year strong{padding:0 6px;}
+  #tdb-root select,#tdb-root .t-btn{border:1px solid var(--line);border-radius:8px;background:var(--card);padding:7px 12px;font-size:.85rem;cursor:pointer;color:var(--ink);}
+  #tdb-root .t-btn.pri{background:var(--acc);border-color:var(--acc);color:#fff;}
+  #tdb-root .t-btn.sm{padding:4px 9px;font-size:.78rem;}
+  #tdb-root .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:16px;}
+  #tdb-root .kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;}
+  #tdb-root .kpi .l{font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);}
+  #tdb-root .kpi .v{font-size:1.45rem;font-weight:700;margin-top:6px;}
+  #tdb-root .kpi .s{font-size:.78rem;color:var(--mut);margin-top:3px;}
+  #tdb-root .up{color:var(--ok)} #tdb-root .dn{color:var(--ko)}
+  #tdb-root .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:16px;}
+  #tdb-root .panel h3{font-size:.95rem;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;}
+  #tdb-root .grid2{display:grid;grid-template-columns:2fr 1fr;gap:16px;} @media(max-width:900px){#tdb-root .grid2{grid-template-columns:1fr}}
+  #tdb-root .chart{display:flex;gap:6px;align-items:flex-end;height:190px;padding-top:10px;border-bottom:1px solid var(--line);}
+  #tdb-root .col{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;cursor:pointer;border-radius:6px;}
+  #tdb-root .col.sel{background:var(--bg);}
+  #tdb-root .bars{display:flex;gap:2px;align-items:flex-end;height:100%;}
+  #tdb-root .bar{width:12px;border-radius:3px 3px 0 0;}
+  #tdb-root .lbls{display:flex;gap:6px;} #tdb-root .lbls div{flex:1;text-align:center;font-size:.72rem;color:var(--mut);padding-top:6px;}
+  #tdb-root .leg{display:flex;gap:14px;font-size:.75rem;color:var(--mut);} #tdb-root .leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px;}
+  #tdb-root table{width:100%;border-collapse:collapse;font-size:.84rem;}
+  #tdb-root th{font-size:.7rem;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);font-weight:600;text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);}
+  #tdb-root td{padding:8px 10px;border-bottom:1px solid var(--line);}
+  #tdb-root tr.clk{cursor:pointer} #tdb-root tr.clk:hover td{background:var(--bg);} #tdb-root tr.sel td{background:#f3ebdf;}
+  #tdb-root .r{text-align:right;} #tdb-root tfoot td{font-weight:700;border-top:2px solid var(--ink);border-bottom:0;}
+  #tdb-root .pill{display:inline-block;padding:2px 8px;border-radius:20px;font-size:.72rem;font-weight:600;}
+  #tdb-root .warn{border-left:4px solid #d9962b;}
+  #tdb-root .form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;}
+  #tdb-root .form input{border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:.84rem;}
+  #tdb-root .scroll{overflow-x:auto;}
+  `;
+  document.head.appendChild(st);
+}
+function tdbPctPill(p) {
+  if (p == null || !isFinite(p)) return '<span style="color:#b8ad9f">—</span>';
+  const c = p >= 30 ? ['#e3f1e8','#2e7d4f'] : p >= 15 ? ['#f7ecdd','#a8692a'] : ['#f8e1df','#b3392f'];
+  return `<span class="pill" style="background:${c[0]};color:${c[1]}">${p.toFixed(1).replace('.',',')} %</span>`;
+}
+
+async function renderTableauDeBord() {
+  const root = document.getElementById('tdb-root'); if (!root) return;
+  tdbStyles();
+  if (!root.innerHTML) root.innerHTML = '<div style="padding:30px;color:#8a7f72">Chargement…</div>';
+  await tdbChargerManuel();
+  try { if (typeof aLoad === 'function') await aLoad(); } catch (e) {}
+  const db = getDB();
+  const { out, nonDates } = tdbEcritures();
+  const vide = () => ({ ht: 0, cout: 0, retro: 0, marge: 0, sansPA: 0, n: new Set(), lignes: [], charges: 0, chargesTTC: 0, ch: [] });
+  const parMois = (an) => { const m = Array(12).fill(0).map(vide);
+    out.forEach(e => { const d = new Date(e.iso); if (d.getFullYear() !== an) return; const x = m[d.getMonth()];
+      if (e.q) { const mg = tdbMarge(e.q); e.mg = mg; x.ht += e.ht; x.n.add(e.q.id); x.retro += mg.retro;
+        if (mg.marge == null) { x.sansPA++; x.marge += e.ht - mg.retro; } else { x.cout += mg.cout; x.marge += mg.marge; } }
+      else { x.ht += e.ht; x.marge += e.ht; }
+      x.lignes.push(e); });
+    if (tdbFiltre === 'tous' && !tdbRecherche) (tdbCharges || []).forEach((c, i) => { const d = new Date(c.date); if (d.getFullYear() !== an) return;
+      const x = m[d.getMonth()]; x.charges += tdbChargesHT(c); x.chargesTTC += c.ttc; x.ch.push({ ...c, i }); });
+    return m; };
+  const cur = parMois(tdbAnnee), prev = parMois(tdbAnnee - 1);
+  const S = (m, k) => m.reduce((s, x) => s + x[k], 0);
+  const ca = S(cur,'ht'), caP = S(prev,'ht'), mg = S(cur,'marge'), mgP = S(prev,'marge'), chg = S(cur,'charges'), sansPA = S(cur,'sansPA');
+  const res = mg - chg;
+  const carnet = tdbCarnet(); const totCarnet = carnet.reduce((s,c) => s + c.reste, 0);
+  const now = new Date(), moisCourant = tdbAnnee === now.getFullYear() ? now.getMonth() : null;
+  const evo = (a, b) => b ? `<span class="${a>=b?'up':'dn'}">${a>=b?'▲':'▼'} ${Math.abs((a-b)/b*100).toFixed(0)} %</span> vs ${tdbAnnee-1}` : `${tdbAnnee-1} : —`;
+  const pros = Object.values(db.users || {}).filter(u => u.role === 'pro').sort((a,b) => (a.societe||'').localeCompare(b.societe||''));
+
+  // Graphique CA / marge / charges
+  const max = Math.max(1, ...cur.map(x => Math.max(x.ht, x.charges)), ...prev.map(x => x.ht));
+  const H = v => Math.max(0, Math.round(v / max * 170));
+  const chart = cur.map((x,i) => `<div class="col ${tdbMoisOuvert===i?'sel':''}" onclick="tdbMoisOuvert=${i};renderTableauDeBord()" title="${TDB_MOIS[i]} — CA ${tdbEur(x.ht)} · Marge ${tdbEur(x.marge)} · Charges HT ${tdbEur(x.charges)} · CA ${tdbAnnee-1} ${tdbEur(prev[i].ht)}">
+      <div class="bars"><div class="bar" style="height:${H(prev[i].ht)}px;background:#e6ddd0;width:7px"></div><div class="bar" style="height:${H(x.ht)}px;background:#9c6b3c"></div><div class="bar" style="height:${H(x.marge)}px;background:#2e7d4f"></div>${tdbFiltre==='tous'?`<div class="bar" style="height:${H(x.charges)}px;background:#c9776c;width:7px"></div>`:''}</div></div>`).join('');
+
+  const lignesTable = cur.map((x,i) => { const r = x.marge - x.charges; return `<tr class="clk ${tdbMoisOuvert===i?'sel':''}" onclick="tdbMoisOuvert=${i};renderTableauDeBord()">
+      <td><strong>${TDB_MOIS[i]}</strong>${i===moisCourant?' <span class="pill" style="background:#f3ebdf;color:#9c6b3c">en cours</span>':''}</td>
+      <td class="r">${x.n.size||''}</td><td class="r"><strong>${x.ht?tdbEur(x.ht):'—'}</strong></td>
+      <td class="r">${x.ht?tdbEur(x.marge):'—'}</td><td class="r">${x.ht?tdbPctPill(x.marge/x.ht*100):''}</td>
+      ${tdbFiltre==='tous'?`<td class="r">${x.charges?tdbEur(x.charges):'—'}</td><td class="r ${r<0?'dn':''}"><strong>${x.ht||x.charges?tdbEur(r):'—'}</strong></td>`:''}
+      <td class="r" style="color:#8a7f72">${prev[i].ht?tdbEur(prev[i].ht):'—'}</td></tr>`; }).join('');
+
+  let detail = '';
+  if (tdbMoisOuvert !== null) {
+    const m = cur[tdbMoisOuvert];
+    const rows = m.lignes.sort((a,b) => a.iso.localeCompare(b.iso)).map(e => { const g = e.mg; return `<tr>
+      <td>${new Date(e.iso).toLocaleDateString('fr-FR')}</td><td>${e.type}</td>
+      <td>${e.q ? tdbClient(e.q) : (e.libelle||'')}</td><td class="r">${tdbEur(e.ht)}</td>
+      <td class="r" style="white-space:nowrap">${g ? `${g.cout==null?'<span style="color:#d9962b" title="Prix d\'achat non renseigné">?</span>':(g.manuel?`<span title="Coût saisi à la main${g.coutCalc!=null?' (calculé : '+tdbEur(g.coutCalc)+')':''}" style="border-bottom:1px dashed #9c6b3c">${tdbEur(g.cout)}</span> ✋`:tdbEur(g.cout))} <button class="t-btn sm" title="Modifier le coût fournisseur réel" onclick="tdbModifierCout('${e.q.id}')">✏️</button>` : ''}</td>
+      <td class="r">${g && g.retro ? tdbEur(g.retro) : ''}</td>
+      <td class="r">${g ? (g.marge==null?'—':tdbEur(g.marge)) : tdbEur(e.ht)}</td>
+      <td class="r">${g && g.marge!=null && e.ht ? tdbPctPill(g.marge/e.ht*100) : ''}</td>
+      <td class="r">${e.q ? `<button class="t-btn sm" onclick="tdbDefinirDate('${e.q.id}')">📅</button>` : `<button class="t-btn sm" onclick="tdbSupprimerManuel(${e.manuelIdx})">✕</button>`}</td></tr>`; }).join('')
+      || '<tr><td colspan="9" style="color:#8a7f72">Aucune facture ce mois-ci.</td></tr>';
+    const chRows = m.ch.map(c => `<tr><td>${new Date(c.date).toLocaleDateString('fr-FR')}</td><td>${c.categorie||''}</td><td>${c.libelle||''}</td>
+      <td class="r">${tdbEur(c.ttc)}</td><td class="r">${c.tva ?? 20} %</td><td class="r">${tdbEur(tdbChargesHT(c))}</td>
+      <td class="r"><button class="t-btn sm" onclick="tdbSupprimerCharge(${c.i})">✕</button></td></tr>`).join('')
+      || '<tr><td colspan="7" style="color:#8a7f72">Aucune charge saisie ce mois-ci.</td></tr>';
+    const mm = String(tdbMoisOuvert+1).padStart(2,'0');
+    detail = `<div class="panel"><h3><span>Ventes — ${TDB_MOIS[tdbMoisOuvert]} ${tdbAnnee}</span>
+        <span style="font-weight:400;color:#8a7f72;font-size:.82rem">CA ${tdbEur(m.ht)} · Marge ${tdbEur(m.marge)} ${tdbFiltre==='tous'?`<button class="t-btn sm" onclick="tdbAjouterManuel(${tdbMoisOuvert})">+ Vente manuelle</button>`:''}</span></h3>
+      <div class="scroll"><table><thead><tr><th>Date</th><th>Pièce</th><th>Client</th><th class="r">CA HT</th><th class="r">Coût fourn.</th><th class="r">Rétrocom</th><th class="r">Marge</th><th class="r">%</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>
+      ${tdbFiltre==='tous' ? `<div class="panel"><h3><span>Charges — ${TDB_MOIS[tdbMoisOuvert]} ${tdbAnnee}</span><span style="font-weight:400;color:#8a7f72;font-size:.82rem">${tdbEur(m.chargesTTC)} TTC · ${tdbEur(m.charges)} HT</span></h3>
+        <div class="form">
+          <input type="date" id="tdb-ch-date" value="${tdbAnnee}-${mm}-${String(moisCourant===tdbMoisOuvert?now.getDate():1).padStart(2,'0')}">
+          <select id="tdb-ch-cat">${TDB_CAT_CHARGES.map(c=>`<option>${c}</option>`).join('')}</select>
+          <input id="tdb-ch-lib" placeholder="Libellé (ex. loyer atelier)" style="flex:1;min-width:160px">
+          <input id="tdb-ch-ttc" placeholder="Montant TTC" inputmode="decimal" style="width:120px">
+          <select id="tdb-ch-tva"><option value="20">TVA 20 %</option><option value="10">TVA 10 %</option><option value="5.5">TVA 5,5 %</option><option value="0">Sans TVA</option></select>
+          <button class="t-btn pri" onclick="tdbAjouterCharge()">+ Ajouter</button>
+        </div>
+        <div class="scroll"><table><thead><tr><th>Date</th><th>Catégorie</th><th>Libellé</th><th class="r">TTC</th><th class="r">TVA</th><th class="r">HT</th><th></th></tr></thead><tbody>${chRows}</tbody></table></div></div>` : ''}`;
+  } else {
+    detail = '<div class="panel" style="color:#8a7f72;text-align:center">Clique sur un mois (graphique ou tableau) pour voir ses ventes et saisir ses charges.</div>';
+  }
+
+  // Répartition des charges de l'année
+  const parCat = {}; (tdbCharges||[]).filter(c => new Date(c.date).getFullYear()===tdbAnnee).forEach(c => parCat[c.categorie||'Autre'] = (parCat[c.categorie||'Autre']||0) + tdbChargesHT(c));
+  const catMax = Math.max(1, ...Object.values(parCat));
+  const catHtml = Object.entries(parCat).sort((a,b)=>b[1]-a[1]).map(([k,v]) => `<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;font-size:.8rem"><span>${k}</span><strong>${tdbEur(v)}</strong></div>
+    <div style="height:6px;background:#f3ede4;border-radius:3px;margin-top:3px"><div style="height:6px;width:${v/catMax*100}%;background:#c9776c;border-radius:3px"></div></div></div>`).join('') || '<div style="color:#8a7f72;font-size:.84rem">Aucune charge saisie cette année.</div>';
+
+  const carnetRows = carnet.sort((a,b) => (a.pose||'z').localeCompare(b.pose||'z')).map(c => `<tr>
+    <td>${tdbClient(c.q)}</td><td>${c.q.refChantier||''}</td><td>${c.pose ? new Date(c.pose).toLocaleDateString('fr-FR') : '—'}</td>
+    <td class="r">${tdbEur(c.reste)}</td><td class="r"><button class="t-btn sm pri" onclick="tdbMarquerFacture('${c.q.id}')">Marquer facturé</button></td></tr>`).join('')
+    || '<tr><td colspan="5" style="color:#8a7f72">Aucune commande en attente de facturation.</td></tr>';
+
+  const nonDatesHtml = nonDates.length ? `<div class="panel warn"><h3>⚠️ ${nonDates.length} dossier(s) facturé(s) sans date — à dater pour être comptés</h3>
+    <div class="scroll"><table>${nonDates.map(q => `<tr><td>${tdbClient(q)}</td><td>${q.numFac||''}</td><td class="r">${tdbEur(tdbHtFacture(q))}</td>
+      <td class="r"><button class="t-btn sm" onclick="tdbDefinirDate('${q.id}')">📅 Dater</button></td></tr>`).join('')}</table></div></div>` : '';
+
+  const tous = tdbFiltre === 'tous' && !tdbRecherche;
+  root.innerHTML = `
+    <div class="t-head"><div><h2 class="t-title">Tableau de bord</h2><div class="t-sub">CA HT à la date de facture finale · acomptes exclus · mis à jour le ${now.toLocaleDateString('fr-FR')}</div></div>
+      <div class="t-tools">
+        <div class="t-year"><button onclick="tdbAnnee--;tdbMoisOuvert=null;renderTableauDeBord()">‹</button><strong>${tdbAnnee}</strong><button onclick="tdbAnnee++;tdbMoisOuvert=null;renderTableauDeBord()">›</button></div>
+        <select onchange="tdbFiltre=this.value;renderTableauDeBord()">
+          <option value="tous" ${tous?'selected':''}>Tous les clients</option>
+          <option value="pro" ${tdbFiltre==='pro'?'selected':''}>Cuisinistes</option>
+          <option value="part" ${tdbFiltre==='part'?'selected':''}>Particuliers</option>
+          ${pros.map(p => `<option value="${p.email}" ${tdbFiltre===p.email?'selected':''}>· ${p.societe||p.email}</option>`).join('')}
+        </select>
+        <button class="t-btn" onclick="tdbExportCsv()">⬇ Export Excel</button>
+      </div></div>
+    <div style="position:relative;margin-bottom:16px;">
+      <input id="tdb-search" type="search" value="${(tdbRecherche||'').replace(/"/g,'&quot;')}" oninput="tdbChercher(this.value)" placeholder="🔍 Rechercher un client, un client de magasin, un cuisiniste, une réf. chantier, un n° de facture…" style="width:100%;box-sizing:border-box;border:1px solid #ece5da;border-radius:10px;padding:11px 14px;font-size:.92rem;background:#fff;">
+      ${tdbRecherche ? `<div style="font-size:.78rem;color:#8a7f72;margin-top:6px;">Résultats filtrés sur « ${tdbRecherche.replace(/</g,'&lt;')} » — charges et lignes manuelles masquées · <a href="#" onclick="tdbRecherche='';renderTableauDeBord();return false;">effacer</a></div>` : ''}
+    </div>`;
+  // fin en-tête
+  root.innerHTML += `
+    <div class="kpis">
+      <div class="kpi"><div class="l">CA facturé HT</div><div class="v">${tdbEur(ca)}</div><div class="s">${evo(ca, caP)}</div></div>
+      <div class="kpi"><div class="l">Marge brute</div><div class="v">${tdbEur(mg)}</div><div class="s">${ca?tdbPctPill(mg/ca*100):''} ${evo(mg, mgP)}</div></div>
+      ${tous?`<div class="kpi"><div class="l">Charges HT</div><div class="v">${tdbEur(chg)}</div><div class="s">${tdbEur(S(cur,'chargesTTC'))} TTC</div></div>
+      <div class="kpi" style="border-color:${res>=0?'#bfe0cb':'#f0c4bf'}"><div class="l">Résultat (marge − charges)</div><div class="v ${res>=0?'up':'dn'}">${tdbEur(res)}</div><div class="s">${ca?(res/ca*100).toFixed(1).replace('.',',')+' % du CA':''}</div></div>`:''}
+      <div class="kpi"><div class="l">Mois en cours</div><div class="v">${moisCourant!=null?tdbEur(cur[moisCourant].ht):'—'}</div><div class="s">${moisCourant!=null?'Marge '+tdbEur(cur[moisCourant].marge):''}</div></div>
+      <div class="kpi"><div class="l">Carnet de commandes</div><div class="v">${tdbEur(totCarnet)}</div><div class="s">${carnet.length} commande(s) à facturer</div></div>
+    </div>
+    ${sansPA ? `<div class="panel warn" style="font-size:.84rem;padding:10px 16px">${sansPA} facture(s) sans prix d'achat renseigné : leur coût fournisseur est compté à 0 € (marge surestimée). Complète l'onglet Prix d'achat.</div>` : ''}
+    <div class="grid2">
+      <div class="panel"><h3><span>Évolution mensuelle</span><span class="leg"><span><i style="background:#9c6b3c"></i>CA</span><span><i style="background:#2e7d4f"></i>Marge</span>${tous?'<span><i style="background:#c9776c"></i>Charges</span>':''}<span><i style="background:#e6ddd0"></i>CA ${tdbAnnee-1}</span></span></h3>
+        <div class="chart">${chart}</div><div class="lbls">${TDB_MOIS.map(m=>`<div>${m}</div>`).join('')}</div></div>
+      <div class="panel"><h3>Charges ${tdbAnnee} par catégorie</h3>${catHtml}</div>
+    </div>
+    <div class="panel"><h3>Synthèse mensuelle</h3><div class="scroll"><table>
+      <thead><tr><th>Mois</th><th class="r">Dossiers</th><th class="r">CA HT</th><th class="r">Marge</th><th class="r">Taux</th>${tous?'<th class="r">Charges HT</th><th class="r">Résultat</th>':''}<th class="r">CA ${tdbAnnee-1}</th></tr></thead>
+      <tbody>${lignesTable}</tbody>
+      <tfoot><tr><td>Total</td><td class="r">${cur.reduce((s,x)=>s+x.n.size,0)}</td><td class="r">${tdbEur(ca)}</td><td class="r">${tdbEur(mg)}</td><td class="r">${ca?tdbPctPill(mg/ca*100):''}</td>${tous?`<td class="r">${tdbEur(chg)}</td><td class="r ${res<0?'dn':''}">${tdbEur(res)}</td>`:''}<td class="r">${tdbEur(caP)}</td></tr></tfoot>
+    </table></div></div>
+    ${detail}
+    ${nonDatesHtml}
+    ${tdbRecherche ? tdbResultatsRecherche() : ''}
+    <div class="panel"><h3>Carnet de commandes — à facturer</h3><div class="scroll"><table><thead><tr><th>Client</th><th>Réf.</th><th>Pose prévue</th><th class="r">Montant HT</th><th></th></tr></thead><tbody>${carnetRows}</tbody></table></div></div>`;
+}
+
+async function tdbModifierCout(quoteId) {
+  const q = getDB().quotes.find(x => x.id === quoteId); if (!q) return;
+  let calc = null; try { const cf = calcCoutsFournisseurs(q); calc = cf ? tdbR2(cf.coutTotal) : null; } catch (e) {}
+  const actuel = q.coutFournisseurManuel != null ? q.coutFournisseurManuel : calc;
+  const txt = prompt('Coût fournisseur réel HT (facture usine) pour ' + tdbClient(q) + '\n'
+    + (calc != null ? 'Coût calculé par le site : ' + tdbEur(calc) + '\n' : '')
+    + 'Laisse vide pour revenir au coût calculé.', actuel != null ? String(actuel).replace('.', ',') : '');
+  if (txt === null) return;
+  let val = null;
+  if (txt.trim() !== '') { val = parseFloat(txt.replace(/\s/g, '').replace(',', '.')); if (isNaN(val)) { alert('Montant invalide'); return; } val = tdbR2(val); }
+  try {
+    await fbDb.collection('quotes').doc(quoteId).update({ coutFournisseurManuel: val });
+    q.coutFournisseurManuel = val;
+  } catch (e) { alert('Erreur : ' + e.message); return; }
+  if (document.getElementById('tab-tdb')?.classList.contains('active')) renderTableauDeBord();
+  const _el = document.getElementById('couts-' + quoteId);
+  if (_el) _el.outerHTML = buildCoutsSection(q);
+}
+function tdbResultatsRecherche() {
+  const qs = (getDB().quotes || []).filter(q => tdbPasseFiltre(q) && q.status !== 'nouveau')
+    .sort((a,b) => String(b.factureDateISO||b.createdAt||'').localeCompare(String(a.factureDateISO||a.createdAt||'')));
+  const lib = { en_cours:'En cours', devise:'Devisé', commande:'Commandé', facture:'Facturé', cloture:'Clôturé' };
+  const rows = qs.map(q => { const g = tdbMarge(q); return `<tr>
+    <td>${tdbClient(q)}</td><td>${q.refChantier||''}</td><td>${lib[q.status]||q.status||''}</td>
+    <td>${q.factureDateISO ? new Date(q.factureDateISO).toLocaleDateString('fr-FR') : '—'}</td>
+    <td class="r">${tdbEur(g.ht)}</td><td class="r">${g.cout==null?'?':tdbEur(g.cout)+(g.manuel?' ✋':'')}</td>
+    <td class="r">${g.marge==null?'—':tdbEur(g.marge)}</td><td class="r">${g.marge!=null&&g.ht?tdbPctPill(g.marge/g.ht*100):''}</td>
+    <td class="r" style="white-space:nowrap"><button class="t-btn sm" title="Modifier le coût fournisseur" onclick="tdbModifierCout('${q.id}')">✏️</button>${q.factureDateISO?` <button class="t-btn sm" onclick="tdbDefinirDate('${q.id}')">📅</button>`:''}</td></tr>`; }).join('')
+    || '<tr><td colspan="9" style="color:#8a7f72">Aucun dossier trouvé.</td></tr>';
+  return `<div class="panel"><h3>Résultats de recherche — toutes années (${qs.length})</h3><div class="scroll"><table><thead><tr><th>Client</th><th>Réf.</th><th>Statut</th><th>Facturé le</th><th class="r">CA HT</th><th class="r">Coût fourn.</th><th class="r">Marge</th><th class="r">%</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+}
+
+async function tdbAjouterCharge() {
+  const v = id => document.getElementById(id)?.value || '';
+  const ttc = parseFloat(v('tdb-ch-ttc').replace(/\s/g,'').replace(',', '.'));
+  if (!v('tdb-ch-date') || isNaN(ttc)) { alert('Renseigne la date et le montant TTC.'); return; }
+  tdbCharges.push({ date: new Date(v('tdb-ch-date') + 'T12:00:00').toISOString(), categorie: v('tdb-ch-cat'), libelle: v('tdb-ch-lib'), ttc: tdbR2(ttc), tva: parseFloat(v('tdb-ch-tva')) });
+  try { await tdbSauverManuel(); } catch (e) { alert('Erreur : ' + e.message); }
+  renderTableauDeBord();
+}
+async function tdbSupprimerCharge(i) {
+  if (!confirm('Supprimer cette charge ?')) return;
+  tdbCharges.splice(i, 1);
+  try { await tdbSauverManuel(); } catch (e) { alert('Erreur : ' + e.message); }
+  renderTableauDeBord();
+}
+
+function tdbDemanderDate(defaut) {
+  const d = defaut ? new Date(defaut) : new Date();
+  const txt = prompt('Date de facturation (JJ/MM/AAAA) :', d.toLocaleDateString('fr-FR'));
+  if (!txt) return null;
+  const m = txt.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!m) { alert('Format attendu : JJ/MM/AAAA'); return null; }
+  return new Date(+m[3], +m[2]-1, +m[1], 12).toISOString();
+}
+async function tdbEnregistrerDate(quoteId, iso, extra) {
+  const q = getDB().quotes.find(x => x.id === quoteId); if (!q) return;
+  const maj = Object.assign({ factureDateISO: iso }, extra || {});
+  await fbDb.collection('quotes').doc(quoteId).update(maj);
+  Object.assign(q, maj);
+  renderTableauDeBord();
+}
+async function tdbMarquerFacture(quoteId) {
+  const iso = tdbDemanderDate(); if (!iso) return;
+  try { await tdbEnregistrerDate(quoteId, iso, { status: 'facture' }); }
+  catch (e) { alert('Erreur : ' + e.message); }
+}
+async function tdbDefinirDate(quoteId) {
+  const q = getDB().quotes.find(x => x.id === quoteId); if (!q) return;
+  const iso = tdbDemanderDate(q.factureDateISO); if (!iso) return;
+  try { await tdbEnregistrerDate(quoteId, iso); } catch (e) { alert('Erreur : ' + e.message); }
+}
+async function tdbAjouterManuel(mois) {
+  const libelle = prompt('Libellé (ex. chantier hors site, avoir…) :'); if (!libelle) return;
+  const v = parseFloat((prompt('Montant HT (négatif pour un avoir) :') || '').replace(',', '.'));
+  if (isNaN(v)) return;
+  tdbLignesManuelles.push({ libelle, ht: tdbR2(v), date: new Date(tdbAnnee, mois, 15, 12).toISOString() });
+  try { await tdbSauverManuel(); } catch (e) { alert('Erreur : ' + e.message); }
+  renderTableauDeBord();
+}
+async function tdbSupprimerManuel(i) {
+  if (!confirm('Supprimer cette ligne manuelle ?')) return;
+  tdbLignesManuelles.splice(i, 1);
+  try { await tdbSauverManuel(); } catch (e) { alert('Erreur : ' + e.message); }
+  renderTableauDeBord();
+}
+function tdbExportCsv() {
+  const { out } = tdbEcritures();
+  const lignes = [['Date','Mois','Pièce','Client','Type client','Réf. chantier','Montant HT','Coût fournisseur','Rétrocom','Marge']];
+  const _f = v => v == null ? '' : Number(v).toFixed(2).replace('.', ',');
+  out.filter(e => new Date(e.iso).getFullYear() === tdbAnnee).sort((a,b) => a.iso.localeCompare(b.iso)).forEach(e => {
+    const d = new Date(e.iso);
+    lignes.push([d.toLocaleDateString('fr-FR'), TDB_MOIS[d.getMonth()], e.type, e.q ? tdbClient(e.q) : e.libelle,
+      e.q ? (tdbEstPro(e.q) ? 'Cuisiniste' : 'Particulier') : 'Manuel', e.q?.refChantier || '', _f(e.ht), ...(e.q ? (g => [_f(g.cout), _f(g.retro), _f(g.marge)])(tdbMarge(e.q)) : ['', '', _f(e.ht)])]);
+  });
+  if (tdbFiltre === 'tous') (tdbCharges || []).filter(c => new Date(c.date).getFullYear() === tdbAnnee).forEach(c => { const d = new Date(c.date);
+    lignes.push([d.toLocaleDateString('fr-FR'), TDB_MOIS[d.getMonth()], 'Charge ' + (c.categorie||''), c.libelle||'', 'Charge', 'TTC ' + _f(c.ttc) + ' / TVA ' + (c.tva ?? 20) + ' %', '-' + _f(tdbChargesHT(c)), '', '', '-' + _f(tdbChargesHT(c))]); });
+  tdbCarnet().forEach(c => lignes.push(['', 'Carnet', 'Commande', tdbClient(c.q), tdbEstPro(c.q)?'Cuisiniste':'Particulier', c.q.refChantier||'', c.reste.toFixed(2).replace('.', ',')]));
+  const csv = '\ufeff' + lignes.map(l => l.map(x => '"' + String(x ?? '').replace(/"/g, '""') + '"').join(';')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'tableau_de_bord_' + tdbAnnee + '.csv'; a.click();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -7641,7 +8053,12 @@ async function genererFacture(quoteId) {
   const factCoeff = (pro.coeffVenteActif && pro.coeffVente > 1) ? pro.coeffVente : 1;
   const clientName = [q.client?.civilite, q.client?.prenom, q.client?.nom].filter(Boolean).join(' ') || '—';
   const today = new Date().toLocaleDateString('fr-FR', { day:'2-digit', month:'long', year:'numeric' });
-  const numFac = await getNextFactureNum();
+  const numFac = q.numFac || await getNextFactureNum();
+  if (!q.numFac || !q.factureDateISO) {
+    const _maj = { numFac, factureDateISO: q.factureDateISO || new Date().toISOString() };
+    Object.assign(q, _maj);
+    fbDb.collection('quotes').doc(quoteId).update(_maj).catch(console.error);
+  }
 
   // Calcul date d'échéance
   const condPay = factCoeff > 1 ? 'Comptant à réception de facture' : (pro.conditionsPaiement || '30 jours net');
