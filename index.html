@@ -4018,7 +4018,7 @@ function tdbEcritures() {
       out.push({ iso: d, ht: solde, type: 'Facture ' + (q.numFac||''), q });
     }
   });
-  if (tdbFiltre === 'tous' && !tdbRecherche) (tdbLignesManuelles || []).forEach((l,i) => out.push({ iso: l.date, ht: tdbR2(l.ht), type: 'Saisie manuelle', libelle: l.libelle, manuelIdx: i }));
+  if (tdbFiltre === 'tous' && !tdbRecherche) (tdbLignesManuelles || []).forEach((l,i) => out.push({ iso: l.date, ht: tdbR2(l.ht), type: 'Saisie manuelle', libelle: l.libelle, manuelIdx: i, mg: { ht: tdbR2(l.ht), cout: tdbR2(l.cout || 0), retro: 0, marge: tdbR2(l.ht - (l.cout || 0)), manuel: !!l.cout } }));
   return { out, nonDates };
 }
 function tdbCarnet() {
@@ -4126,7 +4126,7 @@ async function renderTableauDeBord() {
     out.forEach(e => { const d = new Date(e.iso); if (d.getFullYear() !== an) return; const x = m[d.getMonth()];
       if (e.q) { const mg = tdbMarge(e.q); e.mg = mg; x.ht += e.ht; x.n.add(e.q.id); x.retro += mg.retro;
         if (mg.marge == null) { x.sansPA++; x.marge += e.ht - mg.retro; } else { x.cout += mg.cout; x.marge += mg.marge; } }
-      else { x.ht += e.ht; x.marge += e.ht; }
+      else { x.ht += e.ht; x.cout += e.mg.cout; x.marge += e.mg.marge; }
       x.lignes.push(e); });
     if (tdbFiltre === 'tous' && !tdbRecherche) (tdbCharges || []).forEach((c, i) => { const d = new Date(c.date); if (d.getFullYear() !== an) return;
       const x = m[d.getMonth()]; x.charges += tdbChargesHT(c); x.chargesTTC += c.ttc; x.ch.push({ ...c, i }); });
@@ -4159,7 +4159,7 @@ async function renderTableauDeBord() {
     const rows = m.lignes.sort((a,b) => a.iso.localeCompare(b.iso)).map(e => { const g = e.mg; return `<tr>
       <td>${new Date(e.iso).toLocaleDateString('fr-FR')}</td><td>${e.type}</td>
       <td>${e.q ? tdbClient(e.q) : (e.libelle||'')}</td><td class="r">${tdbEur(e.ht)}</td>
-      <td class="r" style="white-space:nowrap">${g ? `${g.cout==null?'<span style="color:#d9962b" title="Prix d\'achat non renseigné">?</span>':(g.manuel?`<span title="Coût saisi à la main${g.coutCalc!=null?' (calculé : '+tdbEur(g.coutCalc)+')':''}" style="border-bottom:1px dashed #9c6b3c">${tdbEur(g.cout)}</span> ✋`:tdbEur(g.cout))} <button class="t-btn sm" title="Modifier le coût fournisseur réel" onclick="tdbModifierCout('${e.q.id}')">✏️</button>` : ''}</td>
+      <td class="r" style="white-space:nowrap">${g ? `${g.cout==null?'<span style="color:#d9962b" title="Prix d\'achat non renseigné">?</span>':(g.manuel?`<span title="Coût saisi à la main${g.coutCalc!=null?' (calculé : '+tdbEur(g.coutCalc)+')':''}" style="border-bottom:1px dashed #9c6b3c">${tdbEur(g.cout)}</span> ✋`:tdbEur(g.cout))} <button class="t-btn sm" title="Modifier le coût fournisseur réel" onclick="${e.q ? `tdbModifierCout('${e.q.id}')` : `tdbModifierCoutManuel(${e.manuelIdx})`}">✏️</button>` : ''}</td>
       <td class="r">${g && g.retro ? tdbEur(g.retro) : ''}</td>
       <td class="r">${g ? (g.marge==null?'—':tdbEur(g.marge)) : tdbEur(e.ht)}</td>
       <td class="r">${g && g.marge!=null && e.ht ? tdbPctPill(g.marge/e.ht*100) : ''}</td>
@@ -4320,9 +4320,23 @@ async function tdbDefinirDate(quoteId) {
 }
 async function tdbAjouterManuel(mois) {
   const libelle = prompt('Libellé (ex. chantier hors site, avoir…) :'); if (!libelle) return;
-  const v = parseFloat((prompt('Montant HT (négatif pour un avoir) :') || '').replace(',', '.'));
+  const v = parseFloat((prompt('Montant HT facturé (négatif pour un avoir) :') || '').replace(/\s/g, '').replace(',', '.'));
   if (isNaN(v)) return;
-  tdbLignesManuelles.push({ libelle, ht: tdbR2(v), date: new Date(tdbAnnee, mois, 15, 12).toISOString() });
+  const ct = prompt('Coût fournisseur HT (laisser vide si aucun) :', '');
+  if (ct === null) return;
+  const c = ct.trim() === '' ? 0 : parseFloat(ct.replace(/\s/g, '').replace(',', '.'));
+  if (isNaN(c)) { alert('Coût invalide'); return; }
+  tdbLignesManuelles.push({ libelle, ht: tdbR2(v), cout: tdbR2(c), date: new Date(tdbAnnee, mois, 15, 12).toISOString() });
+  try { await tdbSauverManuel(); } catch (e) { alert('Erreur : ' + e.message); }
+  renderTableauDeBord();
+}
+async function tdbModifierCoutManuel(i) {
+  const l = tdbLignesManuelles[i]; if (!l) return;
+  const ct = prompt('Coût fournisseur HT pour « ' + l.libelle + ' » (vide = 0) :', l.cout ? String(l.cout).replace('.', ',') : '');
+  if (ct === null) return;
+  const c = ct.trim() === '' ? 0 : parseFloat(ct.replace(/\s/g, '').replace(',', '.'));
+  if (isNaN(c)) { alert('Coût invalide'); return; }
+  l.cout = tdbR2(c);
   try { await tdbSauverManuel(); } catch (e) { alert('Erreur : ' + e.message); }
   renderTableauDeBord();
 }
@@ -4339,7 +4353,7 @@ function tdbExportCsv() {
   out.filter(e => new Date(e.iso).getFullYear() === tdbAnnee).sort((a,b) => a.iso.localeCompare(b.iso)).forEach(e => {
     const d = new Date(e.iso);
     lignes.push([d.toLocaleDateString('fr-FR'), TDB_MOIS[d.getMonth()], e.type, e.q ? tdbClient(e.q) : e.libelle,
-      e.q ? (tdbEstPro(e.q) ? 'Cuisiniste' : 'Particulier') : 'Manuel', e.q?.refChantier || '', _f(e.ht), ...(e.q ? (g => [_f(g.cout), _f(g.retro), _f(g.marge)])(tdbMarge(e.q)) : ['', '', _f(e.ht)])]);
+      e.q ? (tdbEstPro(e.q) ? 'Cuisiniste' : 'Particulier') : 'Manuel', e.q?.refChantier || '', _f(e.ht), ...(e.q ? (g => [_f(g.cout), _f(g.retro), _f(g.marge)])(tdbMarge(e.q)) : [_f(e.mg?.cout), '', _f(e.mg?.marge)])]);
   });
   if (tdbFiltre === 'tous') (tdbCharges || []).filter(c => new Date(c.date).getFullYear() === tdbAnnee).forEach(c => { const d = new Date(c.date);
     lignes.push([d.toLocaleDateString('fr-FR'), TDB_MOIS[d.getMonth()], 'Charge ' + (c.categorie||''), c.libelle||'', 'Charge', 'TTC ' + _f(c.ttc) + ' / TVA ' + (c.tva ?? 20) + ' %', '-' + _f(tdbChargesHT(c)), '', '', '-' + _f(tdbChargesHT(c))]); });
