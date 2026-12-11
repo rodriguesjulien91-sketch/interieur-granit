@@ -3792,6 +3792,7 @@ async function showQuoteDetail(id) {
       <h3 style="font-family:'Cormorant Garamond',serif;font-size:1.2rem;font-weight:300;color:var(--gold);margin:0;">Détail — ${clientName}</h3>
       <div style="display:flex;gap:12px;align-items:center;">
         <button class="btn btn-gold btn-sm" title="Crée une copie ajustée (devis après métré) sur le compte du cuisiniste ; le devis d'origine reste inchangé" onclick="closeDrawer();loadQuoteIntoForm('${id}', true, true)">✏️ Éditer le devis</button>
+        ${q.type !== 'direct' && q.proEmail ? `<button class="btn btn-secondary btn-sm" title="Crée un nouveau devis particulier (prix particuliers) avec les mêmes client, matériau, dimensions et options ; le devis du magasin reste inchangé" onclick="closeDrawer();loadQuoteIntoForm('${id}', true, false, true)">👤 Basculer en devis particulier</button>` : ''}
         ${badgeRevente(q)}
         <select class="status-select" onchange="updateQuoteStatus('${id}',this.value)">
           <option value="nouveau" ${q.status==='nouveau'?'selected':''}>Nouvelle</option>
@@ -5661,11 +5662,14 @@ function backFromForm() {
   }
 }
 
-function loadQuoteIntoForm(quoteId, isDuplicate, apresMetre) {
+function loadQuoteIntoForm(quoteId, isDuplicate, apresMetre, versParticulier) {
   const db = getDB();
   const q = db.quotes.find(x => x.id === quoteId);
   if (!q) return;
-  quoteMode = q.type === 'direct' ? 'direct' : 'pro';
+  // versParticulier : copie d'un devis magasin en devis particulier (admin) — l'original reste inchangé
+  if (versParticulier && currentUser?.role !== 'admin') versParticulier = false;
+  quoteMode = (versParticulier || q.type === 'direct') ? 'direct' : 'pro';
+  if (versParticulier) { isDuplicate = true; apresMetre = false; }
   currentEditingQuoteId = isDuplicate ? null : quoteId;
   devisApresMetreSource = (apresMetre && currentUser?.role === 'admin' && quoteMode === 'pro') ? quoteId : null;
   // Admin qui édite le devis d'un cuisiniste : tous les prix du formulaire avec le coefficient de ce cuisiniste
