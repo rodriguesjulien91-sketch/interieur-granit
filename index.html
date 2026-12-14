@@ -3793,6 +3793,7 @@ async function showQuoteDetail(id) {
       <div style="display:flex;gap:12px;align-items:center;">
         <button class="btn btn-gold btn-sm" title="Crée une copie ajustée (devis après métré) sur le compte du cuisiniste ; le devis d'origine reste inchangé" onclick="closeDrawer();loadQuoteIntoForm('${id}', true, true)">✏️ Éditer le devis</button>
         ${q.type !== 'direct' && q.proEmail ? `<button class="btn btn-secondary btn-sm" title="Crée un nouveau devis particulier (prix particuliers) avec les mêmes client, matériau, dimensions et options ; le devis du magasin reste inchangé" onclick="closeDrawer();loadQuoteIntoForm('${id}', true, false, true)">👤 Basculer en devis particulier</button>` : ''}
+        ${isValide(q) ? `<button class="btn btn-secondary btn-sm" onclick="closeDrawer();ouvrirModalCFT('${id}')">📜 Fin de travaux</button>` : ''}
         ${badgeRevente(q)}
         <select class="status-select" onchange="updateQuoteStatus('${id}',this.value)">
           <option value="nouveau" ${q.status==='nouveau'?'selected':''}>Nouvelle</option>
@@ -4464,6 +4465,7 @@ function renderDevisDirectTab() {
           ${isValide(q) ? `<button class="btn btn-secondary btn-sm" onclick="ouvrirModalCoordonnees('${q.id}')">Modifier coordonnées</button>` : ''}
           <button class="btn btn-secondary btn-sm" onclick="duplicateDirectQuote('${q.id}')">Dupliquer</button>
           <button class="btn btn-gold btn-sm" onclick="exportDevisParticulier('${q.id}')">📄 PDF</button>
+          ${isValide(q) ? `<button class="btn btn-secondary btn-sm" onclick="ouvrirModalCFT('${q.id}')">📜 Fin de travaux</button>` : ''}
           ${q.status === 'commande' ? `<button class="btn btn-secondary btn-sm" onclick="ouvrirModalAcompte('${q.id}')">💶 Acompte</button>` : ''}
           ${q.status === 'commande' || q.status === 'facture' ? `<button class="btn btn-secondary btn-sm" onclick="genererFactureDirecte('${q.id}')">🧾 Facture</button>` : ''}
           ${q.status === 'cloture' && q.numFac ? `<button class="btn btn-secondary btn-sm" onclick="genererFactureDirecte('${q.id}')" title="${q.numFac}">🧾 ${q.numFac}</button>` : ''}
@@ -8052,6 +8054,151 @@ ${totauxHtml}
 </div>
 </body>
 </html>`;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  CERTIFICAT DE FIN DE TRAVAUX (admin)
+// ═══════════════════════════════════════════════════════════════
+const cftEsc = t => String(t ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+function ouvrirModalCFT(quoteId) {
+  const q = getDB().quotes.find(x => x.id === quoteId); if (!q) return;
+  const c = q.client || {};
+  const _n = new Date(); const datePose = _n.getFullYear() + '-' + String(_n.getMonth()+1).padStart(2,'0') + '-' + String(_n.getDate()).padStart(2,'0');
+  const champ = (id, label, val, type='text', extra='') => `<label style="display:flex;flex-direction:column;gap:3px;font-size:.78rem;color:#7a6f62;${extra}">${label}
+    <input id="cft-${id}" type="${type}" value="${cftEsc(val)}" style="padding:8px;border:1px solid #d8cfc2;border-radius:6px;font-size:.9rem;color:#1a1814;"></label>`;
+  const old = document.getElementById('cft-modal'); if (old) old.remove();
+  const m = document.createElement('div'); m.id = 'cft-modal';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(20,18,15,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;';
+  m.innerHTML = `<div style="background:#fff;border-radius:10px;max-width:640px;width:100%;max-height:92vh;overflow:auto;padding:22px;color:#1a1814;">
+    <h3 style="margin:0 0 4px;">📜 Certificat de fin de travaux</h3>
+    <div style="font-size:.8rem;color:#7a6f62;margin-bottom:14px;">Vérifie ou complète les coordonnées du client final${q.proSociete && q.type !== 'direct' ? ' (devis du magasin ' + cftEsc(q.proSociete) + ')' : ''}.</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+      ${champ('civ','Civilité',c.civilite)}${champ('prenom','Prénom',c.prenom)}${champ('nom','Nom',c.nom)}
+      ${champ('adresse','Adresse du chantier',c.adresse,'text','grid-column:1/4')}
+      ${champ('cp','CP',c.cp)}${champ('ville','Ville',c.ville,'text','grid-column:2/4')}
+      ${champ('tel','Téléphone',c.tel)}${champ('email','Email',c.email,'email','grid-column:2/4')}
+      ${champ('date','Date de fin des travaux',datePose,'date')}${champ('lieu','Fait à',q.cft?.lieu || c.ville,'text','grid-column:2/4')}
+    </div>
+    <div style="margin-top:14px;font-size:.85rem;">
+      <label><input type="radio" name="cft-res" value="0" ${q.cft?.reserves ? '' : 'checked'} onchange="document.getElementById('cft-res-bloc').style.display='none'"> Réception <strong>sans réserve</strong></label><br>
+      <label><input type="radio" name="cft-res" value="1" ${q.cft?.reserves ? 'checked' : ''} onchange="document.getElementById('cft-res-bloc').style.display='block'"> Réception <strong>avec réserves</strong></label>
+      <div id="cft-res-bloc" style="display:${q.cft?.reserves ? 'block' : 'none'};margin-top:8px;">
+        <textarea id="cft-reserves" rows="3" placeholder="Décrire les réserves…" style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #d8cfc2;border-radius:6px;">${cftEsc(q.cft?.reserves || '')}</textarea>
+        <label style="font-size:.8rem;color:#7a6f62;">Délai de levée : <input id="cft-delai" type="number" min="1" value="${q.cft?.delai || 30}" style="width:70px;padding:5px;border:1px solid #d8cfc2;border-radius:6px;"> jours</label>
+      </div>
+    </div>
+    <label style="display:block;margin-top:12px;font-size:.82rem;"><input type="checkbox" id="cft-save" checked> Enregistrer ces coordonnées sur le devis</label>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+      <button class="btn btn-secondary btn-sm" onclick="document.getElementById('cft-modal').remove()">Annuler</button>
+      <button class="btn btn-gold btn-sm" onclick="genererCFT('${q.id}')">📄 Générer le certificat</button>
+    </div></div>`;
+  document.body.appendChild(m);
+}
+
+async function genererCFT(quoteId) {
+  const q = getDB().quotes.find(x => x.id === quoteId); if (!q) return;
+  const v = id => (document.getElementById('cft-' + id)?.value || '').trim();
+  const client = { ...(q.client || {}), civilite: v('civ'), prenom: v('prenom'), nom: v('nom'), adresse: v('adresse'), cp: v('cp'), ville: v('ville'), tel: v('tel'), email: v('email') };
+  const avecRes = document.querySelector('input[name="cft-res"]:checked')?.value === '1';
+  const cft = { date: v('date'), lieu: v('lieu'), reserves: avecRes ? v('reserves') : '', delai: avecRes ? (parseInt(v('delai'), 10) || 30) : null,
+    num: q.cft?.num || ('CFT-' + new Date().getFullYear() + '-' + String(Date.now()).slice(-5)), genereLe: new Date().toISOString() };
+  const maj = { cft };
+  if (document.getElementById('cft-save')?.checked) maj.client = client;
+  try { await fbDb.collection('quotes').doc(quoteId).update(maj); Object.assign(q, maj); }
+  catch (e) { alert('Enregistrement impossible : ' + e.message + '\nLe certificat est généré quand même.'); }
+  document.getElementById('cft-modal')?.remove();
+  ouvrirDocumentPdf(cftHtml({ ...q, client }, cft));
+}
+
+function cftHtml(q, cft) {
+  const s = getSociete(); const c = q.client || {};
+  const E = cftEsc;
+  const fmtD = iso => iso ? new Date(iso + (iso.length === 10 ? 'T12:00:00' : '')).toLocaleDateString('fr-FR', { day:'2-digit', month:'long', year:'numeric' }) : '…………………';
+  const nomClient = [c.civilite, c.prenom, c.nom].filter(Boolean).join(' ') || '—';
+  const adr = [c.adresse, [c.cp, c.ville].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  const estPro = q.proEmail && q.type !== 'direct';
+  const mat = PRIX.materiaux[q.materiau]?.label || q.materiau || '';
+  const surfP = (() => { try { return surfPlansQ(q); } catch (e) { return 0; } })();
+  const surfC = (() => { try { return surfCredQ(q); } catch (e) { return 0; } })();
+  const nbP = (q.plans || []).filter(p => p.larg && p.long).length, nbC = (q.credences || []).filter(p => p.larg && p.long).length;
+  const opts = Object.entries(q.options || {}).filter(([k, n]) => n > 0).map(([k, n]) =>
+    k === 'coupe-onglet-ml' ? "Coupe d'onglet : " + (n/1000).toFixed(2).replace('.', ',') + ' ml' : (PRIX.options[k]?.label || k) + (n > 1 ? ' × ' + n : ''));
+  const tr = [
+    ['Matériau', [mat, q.coloris].filter(Boolean).join(' — ')],
+    ['Finition / épaisseur', [q.finition, q.epaisseur ? q.epaisseur + (String(q.epaisseur).includes('mm') || String(q.epaisseur).includes('cm') ? '' : ' cm') : ''].filter(Boolean).join(' · ')],
+    ['Plans de travail', nbP ? nbP + ' élément(s) · ' + surfP.toFixed(2).replace('.', ',') + ' m²' : ''],
+    ['Crédences', nbC ? nbC + ' élément(s) · ' + surfC.toFixed(2).replace('.', ',') + ' m²' : ''],
+    ['Chant', q.chant?.type || ''],
+    ['Façonnages et prestations', opts.join(' · ')]
+  ].filter(r => r[1]).map(r => `<tr><td class="k">${E(r[0])}</td><td>${E(r[1])}</td></tr>`).join('');
+  const coord = [s.adresse, [s.cp, s.ville].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  const foot = [s.raisonSociale, s.formeJuridique ? s.formeJuridique + (s.capitalSocial ? ' au capital de ' + s.capitalSocial : '') : '', s.siret ? 'SIRET : ' + s.siret : '', s.tvaIntra ? 'TVA : ' + s.tvaIntra : ''].filter(Boolean).join(' · ');
+  const box = t => `<div class="chk"><span class="b"></span>${t}</div>`;
+  return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>Certificat de fin de travaux — ${E(nomClient)}</title>
+<style>
+  *{box-sizing:border-box} body{font-family:'Helvetica Neue',Arial,sans-serif;color:#1a1814;font-size:9.5pt;margin:0;padding:10mm 12mm;line-height:1.45}
+  .header{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #c9a84c;padding-bottom:8px}
+  .co{font-size:13pt;font-weight:700} .sub{font-size:8pt;color:#7a6f62}
+  h1{font-size:15pt;text-align:center;margin:12px 0 2px;letter-spacing:.04em;text-transform:uppercase}
+  .ref{text-align:center;font-size:8.5pt;color:#7a6f62;margin-bottom:10px}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .box{border:1px solid #e3d9c8;border-radius:4px;padding:8px 10px}
+  .lab{font-size:7.5pt;text-transform:uppercase;letter-spacing:.06em;color:#9c7a3c;font-weight:700;margin-bottom:3px}
+  table{width:100%;border-collapse:collapse} td{padding:4px 6px;border-bottom:1px solid #efe8dc;vertical-align:top} td.k{width:34%;color:#7a6f62}
+  h2{font-size:9pt;text-transform:uppercase;letter-spacing:.06em;color:#9c7a3c;margin:12px 0 5px}
+  .chk{display:flex;gap:7px;align-items:flex-start;margin:3px 0} .b{width:10px;height:10px;border:1px solid #1a1814;flex-shrink:0;margin-top:2px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:2px 14px}
+  .alert{background:#f7efe2;border-left:3px solid #c9a84c;padding:7px 10px;margin:6px 0;font-size:9pt}
+  ul{margin:3px 0 0 16px;padding:0} li{margin:2px 0}
+  .sign{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px} .sign .box{height:82px}
+  .footer{margin-top:10px;padding-top:5px;border-top:2px solid #c9a84c;font-size:7.5pt;color:#7a6f62;text-align:center}
+  @media print{body{padding:7mm 10mm}@page{margin:0;size:A4}}
+</style></head><body>
+<div class="header">
+  <div style="display:flex;gap:12px;align-items:flex-start;">
+    ${s.logo ? `<img src="${s.logo}" alt="Logo" style="max-width:75px;max-height:75px;object-fit:contain">` : ''}
+    <div><div class="co">${E(s.raisonSociale || 'Intérieur Granit')}</div>
+    <div class="sub">${E(coord)}${s.tel ? '<br>Tél. ' + E(s.tel) : ''}${s.email ? ' · ' + E(s.email) : ''}${s.web ? '<br>' + E(s.web) : ''}</div></div>
+  </div>
+  <div class="sub" style="text-align:right">N° ${E(cft.num)}<br>Devis DEV-${E((q.id || '').slice(-6).toUpperCase())}${q.numFac ? '<br>Facture ' + E(q.numFac) : ''}</div>
+</div>
+<h1>Certificat de fin de travaux</h1>
+<div class="ref">Procès-verbal de réception — pose de plan de travail en pierre</div>
+<div class="cols">
+  <div class="box"><div class="lab">Client / maître d'ouvrage</div><strong>${E(nomClient)}</strong><br>${E(adr) || '—'}${c.tel ? '<br>Tél. ' + E(c.tel) : ''}${c.email ? '<br>' + E(c.email) : ''}</div>
+  <div class="box"><div class="lab">Entreprise</div><strong>${E(s.raisonSociale || 'Intérieur Granit')}</strong><br>${E(coord)}${s.siret ? '<br>SIRET ' + E(s.siret) : ''}
+  ${estPro ? `<div style="margin-top:4px;font-size:8.5pt;color:#7a6f62">Commande passée par : <strong>${E(q.proSociete || '')}</strong>${c.ref ? ' · Réf. ' + E(c.ref) : ''}</div>` : ''}</div>
+</div>
+<div style="margin-top:10px">Date de fin des travaux : <strong>${fmtD(cft.date)}</strong></div>
+<h2>Contrôles effectués en présence du client</h2>
+<div class="grid2">
+  ${box("Test des arrivées d'eau froide et chaude et de l'évacuation")}
+  ${box('Test de la plaque de cuisson')}
+  ${box('Joints, découpes et ajustements conformes')}
+  ${box('Chantier nettoyé et débarrassé')}
+</div>
+<h2>Réception</h2>
+<div>Le client déclare que les travaux décrits ci-dessus sont terminés et les accepte :</div>
+${cft.reserves ? `<div class="chk"><span class="b" style="background:#1a1814"></span><strong>avec les réserves suivantes</strong>, à lever sous ${cft.delai || 30} jours :</div><div class="box" style="white-space:pre-wrap">${E(cft.reserves)}</div>`
+  : `<div class="chk"><span class="b" style="background:#1a1814"></span><strong>sans réserve</strong></div>`}
+<h2>Temps de séchage — à respecter impérativement</h2>
+<div class="alert">⏱ <strong>Cuve sous plan : ne pas utiliser pendant 48 h</strong> (temps de séchage de la colle).<br>⏱ <strong>Joints silicone : 24 à 48 h de séchage</strong> avant tout contact avec l'eau.</div>
+<h2>Conseils d'entretien de votre plan en pierre</h2>
+<ul>
+  <li>Nettoyez à l'eau tiède et au savon doux (pH neutre) avec une éponge non abrasive ; essuyez avec un chiffon doux.</li>
+  <li>Proscrivez les produits acides ou agressifs (vinaigre, anticalcaire, javel pure, décapant) et les éponges grattantes.</li>
+  <li>Essuyez rapidement les taches (vin, citron, huile, café), en particulier sur marbre et pierres calcaires.</li>
+  <li>Utilisez un dessous-de-plat pour les récipients sortant du feu ou du four, et une planche pour découper.</li>
+  <li>Ne montez pas debout et ne vous asseyez pas sur le plan, en particulier au niveau des découpes et porte-à-faux.</li>
+</ul>
+<div style="margin-top:10px">Fait à <strong>${E(cft.lieu) || '……………………'}</strong>, le <strong>${fmtD(cft.date)}</strong>, en deux exemplaires.</div>
+<div class="sign">
+  <div class="box"><div class="lab">Le client</div><div class="sub">Signature</div></div>
+  <div class="box"><div class="lab">${E(s.raisonSociale || 'Intérieur Granit')}</div><div class="sub">Signature</div></div>
+</div>
+<div class="footer">${E(foot)}</div>
+</body></html>`;
 }
 
 function ouvrirDocumentPdf(html) {
