@@ -197,9 +197,17 @@ textarea { resize: vertical; min-height: 80px; }
 #side-drawer.open { pointer-events: auto; }
 #side-drawer-backdrop { position: absolute; inset: 0; background: rgba(30,25,20,.45); opacity: 0; transition: opacity .3s ease; }
 #side-drawer.open #side-drawer-backdrop { opacity: 1; }
-#side-drawer-panel { position: absolute; top: 0; right: 0; bottom: 0; width: min(540px, 96vw); background: var(--white); box-shadow: -4px 0 32px rgba(0,0,0,.18); transform: translateX(100%); transition: transform .32s cubic-bezier(.4,0,.2,1); overflow-y: auto; display: flex; flex-direction: column; }
+#side-drawer-panel { position: absolute; top: 0; right: 0; bottom: 0; width: min(820px, 96vw); overflow-x: hidden; background: var(--white); box-shadow: -4px 0 32px rgba(0,0,0,.18); transform: translateX(100%); transition: transform .32s cubic-bezier(.4,0,.2,1); overflow-y: auto; display: flex; flex-direction: column; }
 #side-drawer.open #side-drawer-panel { transform: translateX(0); }
 #side-drawer-body { flex: 1; padding: 0; }
+/* Contenu du panneau : jamais plus large que le panneau (plus de défilement horizontal) */
+#side-drawer-body { min-width: 0; max-width: 100%; }
+#side-drawer-body > div { box-sizing: border-box; max-width: 100%; }
+#side-drawer-body [style*="display:flex"] { flex-wrap: wrap; row-gap: 8px; min-width: 0; }
+#side-drawer-body table { width: 100% !important; max-width: 100%; table-layout: auto; }
+#side-drawer-body td, #side-drawer-body th { overflow-wrap: anywhere; }
+#side-drawer-body img, #side-drawer-body iframe, #side-drawer-body select, #side-drawer-body input { max-width: 100%; }
+#side-drawer-body pre { white-space: pre-wrap; }
 /* Adapter les panneaux existants quand dans le drawer */
 #side-drawer-body .detail-panel,
 #side-drawer-body .pro-quote-detail,
@@ -2905,7 +2913,7 @@ function setupCatalogueListener() {
       if (doc.id === 'mat_labels')        matLabelsOverrides  = doc.data() || {};
       if (doc.id === 'faconnage') {
         const d = doc.data() || {};
-        faconnageOverrides = { deleted: d.deleted||[], pv: d.pv||{}, custom: d.custom||[] };
+        faconnageOverrides = { deleted: d.deleted||[], pv: d.pv||{}, custom: d.custom||[], labels: d.labels||{} };
       }
     });
     applyCatalogueOverrides();
@@ -7441,7 +7449,7 @@ ${optRows ? `<div class="sec">
 
   const _blob = new Blob([html], { type: 'text/html; charset=utf-8' });
   const _blobUrl = URL.createObjectURL(_blob);
-  const win = window.open(_blobUrl, '_blank', 'width=960,height=720');
+  const win = window.open(_blobUrl, '_blank');
   if (!win) { alert('Veuillez autoriser les pop-ups pour générer le bon de commande.'); URL.revokeObjectURL(_blobUrl); return; }
   setTimeout(() => URL.revokeObjectURL(_blobUrl), 60000);
 }
@@ -7862,7 +7870,7 @@ ${cgvParticulierHtml()}
 
   const _blob = new Blob([html], { type: 'text/html; charset=utf-8' });
   const _blobUrl = URL.createObjectURL(_blob);
-  const win = window.open(_blobUrl, '_blank', 'width=960,height=720');
+  const win = window.open(_blobUrl, '_blank');
   if (!win) { alert('Veuillez autoriser les pop-ups pour générer le devis PDF.'); URL.revokeObjectURL(_blobUrl); return; }
   setTimeout(() => URL.revokeObjectURL(_blobUrl), 60000);
 }
@@ -8216,7 +8224,7 @@ function ouvrirDocumentPdf(html) {
   html = igAvecPdf(html);
   const _blob = new Blob([html], { type: 'text/html; charset=utf-8' });
   const _blobUrl = URL.createObjectURL(_blob);
-  const win = window.open(_blobUrl, '_blank', 'width=960,height=720');
+  const win = window.open(_blobUrl, '_blank');
   if (!win) { alert('Veuillez autoriser les pop-ups pour générer la facture.'); URL.revokeObjectURL(_blobUrl); return; }
   setTimeout(() => URL.revokeObjectURL(_blobUrl), 60000);
 }
@@ -8323,7 +8331,7 @@ async function genererFacture(quoteId) {
 
   const _blob = new Blob([html], { type: 'text/html; charset=utf-8' });
   const _blobUrl = URL.createObjectURL(_blob);
-  const win = window.open(_blobUrl, '_blank', 'width=960,height=720');
+  const win = window.open(_blobUrl, '_blank');
   if (!win) { alert('Veuillez autoriser les pop-ups pour générer la facture.'); URL.revokeObjectURL(_blobUrl); return; }
   setTimeout(() => URL.revokeObjectURL(_blobUrl), 60000);
 }
@@ -8766,7 +8774,7 @@ ${(s.iban||s.bic||s.banque)?`<div class="rib-box">
 
   const _blob = new Blob([html], { type: 'text/html; charset=utf-8' });
   const _blobUrl = URL.createObjectURL(_blob);
-  const win = window.open(_blobUrl, '_blank', 'width=960,height=720');
+  const win = window.open(_blobUrl, '_blank');
   if (!win) { alert('Veuillez autoriser les pop-ups pour générer la facture.'); URL.revokeObjectURL(_blobUrl); return; }
   setTimeout(() => URL.revokeObjectURL(_blobUrl), 60000);
 
@@ -8815,7 +8823,7 @@ async function loadFaconnageOverrides() {
     const snap = await fbDb.collection('catalogue').doc('faconnage').get();
     if (snap.exists) {
       const d = snap.data() || {};
-      faconnageOverrides = { deleted: d.deleted||[], pv: d.pv||{}, custom: d.custom||[] };
+      faconnageOverrides = { deleted: d.deleted||[], pv: d.pv||{}, custom: d.custom||[], labels: d.labels||{} };
     }
   } catch(e) {}
   applyFaconnageOverrides();
@@ -8829,6 +8837,11 @@ function applyFaconnageOverrides() {
   Object.assign(PRIX.chants, JSON.parse(JSON.stringify(PRIX_CHANTS_BASE)));
 
   const deleted = new Set(faconnageOverrides.deleted || []);
+
+  // Noms personnalisés des options de base
+  for (const [key, lab] of Object.entries(faconnageOverrides.labels || {})) {
+    if (PRIX.options[key] && lab) PRIX.options[key].label = lab;
+  }
 
   // Appliquer les overrides de prix de vente sur les items de base
   for (const [key, val] of Object.entries(faconnageOverrides.pv || {})) {
@@ -8915,6 +8928,13 @@ function rebuildDevisFormOptions() {
     if (!chantSelect.value) chantSelect.value = 'Droit chanfreiné';
   }
 
+  // Noms personnalisés dans le formulaire de devis
+  document.querySelectorAll('.counter-item[data-fac-key]').forEach(el => {
+    const lab = PRIX.options[el.dataset.facKey]?.label;
+    const n = el.querySelector('.counter-name');
+    if (lab && n && n.textContent !== lab) n.textContent = lab;
+  });
+
   // Mettre à jour l'affichage des prix dans les compteurs
   document.querySelectorAll('[data-key]').forEach(el => {
     const p = PRIX.options[el.dataset.key]?.prix;
@@ -8924,7 +8944,8 @@ function rebuildDevisFormOptions() {
 
 function getEffectiveFaconnageItems() {
   const deleted = new Set(faconnageOverrides.deleted || []);
-  const base    = FACONNAGE_ITEMS.filter(item => !deleted.has(item.key));
+  const labels  = faconnageOverrides.labels || {};
+  const base    = FACONNAGE_ITEMS.filter(item => !deleted.has(item.key)).map(item => labels[item.key] ? { ...item, label: labels[item.key] } : item);
   const custom  = (faconnageOverrides.custom || []).map(c => ({ ...c, isCustom: true }));
   return [...base, ...custom];
 }
@@ -8937,6 +8958,26 @@ async function saveFaconnagePv(key, val) {
   try {
     await fbDb.collection('catalogue').doc('faconnage').set(cleanForFirestore(faconnageOverrides), { merge: true });
   } catch(e) { alert('Erreur sauvegarde : ' + e.message); }
+}
+
+async function renommerOptionFaconnage(key) {
+  const custom = (faconnageOverrides.custom || []).find(c => c.key === key);
+  const base = FACONNAGE_ITEMS.find(i => i.key === key);
+  const actuel = custom ? custom.label : ((faconnageOverrides.labels || {})[key] || base?.label || key);
+  const nv = prompt('Nouveau nom de l\'option (visible sur les devis, bons de commande et factures)' + (base ? '\nVide = nom d\'origine : « ' + base.label + ' »' : '') + ' :', actuel);
+  if (nv === null) return;
+  const nom = nv.trim();
+  if (custom) { if (!nom) return; custom.label = nom; }
+  else {
+    if (!faconnageOverrides.labels) faconnageOverrides.labels = {};
+    if (!nom || nom === base?.label) delete faconnageOverrides.labels[key]; else faconnageOverrides.labels[key] = nom;
+  }
+  applyFaconnageOverrides();
+  try {
+    await fbDb.collection('catalogue').doc('faconnage').set(cleanForFirestore(faconnageOverrides), { merge: true });
+    await fbDb.collection('catalogue').doc('faconnage').update({ labels: faconnageOverrides.labels || {} });
+    renderFaconnageTab(); showCatalogueToast('✓ Option renommée');
+  } catch (e) { alert('Erreur : ' + e.message); }
 }
 
 async function deleteFaconnageItem(key) {
@@ -9127,6 +9168,14 @@ async function renderFaconnageTab() {
     lbl.style.cssText = 'font-size:.8rem;color:var(--stone);padding:4px 6px;';
     lbl.textContent = item.label + (item.isCustom ? ' ✦' : '');
     lbl.title = item.isCustom ? 'Prestation personnalisée' : '';
+    const estChant = item.key.startsWith('chant-') || item.category === 'chant';
+    if (!estChant) {
+      const bt = document.createElement('button');
+      bt.textContent = '✏️'; bt.title = 'Renommer cette option';
+      bt.style.cssText = 'border:0;background:none;cursor:pointer;font-size:.75rem;margin-left:4px;opacity:.6;';
+      bt.onclick = () => renommerOptionFaconnage(item.key);
+      lbl.appendChild(bt);
+    }
     row.appendChild(lbl);
 
     // Unité
