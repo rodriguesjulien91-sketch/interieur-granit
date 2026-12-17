@@ -2286,6 +2286,8 @@ function getColorisFinitionData(mat, coloris, finition) {
 // Compte dont le coefficient s'applique aux prix du formulaire : le cuisiniste connecté,
 // ou le cuisiniste dont l'admin édite le devis (pour voir exactement ses prix)
 let cuisinisteEdite = null;
+// Devis particulier en cours de modification : son coefficient d'origine (null = coefficient actuel)
+let coeffDevisEdite = null;
 // Devis d'origine d'une copie « après métré » créée par l'admin (null sinon)
 let devisApresMetreSource = null;
 function coeffFormulaire() {
@@ -2359,6 +2361,7 @@ function getAvailableEpaisseurs(mat, coloris, finition) {
 
 // Prix par coloris en mode direct (prix cuisiniste × coefficient de vente)
 function getCoeffDirect() {
+  if (coeffDevisEdite) return coeffDevisEdite;
   return (typeof appCache._coeff === 'number' && appCache._coeff >= 1) ? appCache._coeff : 1.00;
 }
 
@@ -3861,9 +3864,11 @@ async function showQuoteDetail(id) {
           <option value="en_cours" ${q.status==='en_cours'?'selected':''}>En cours</option>
           <option value="devise" ${q.status==='devise'?'selected':''}>Devisée</option>
           <option value="commande" ${q.status==='commande'?'selected':''}>Commande</option>
+          <option value="facture" ${q.status==='facture'?'selected':''}>Facturée</option>
           <option value="cloture" ${q.status==='cloture'?'selected':''}>Clôturée</option>
         </select>
-        ${q.status === 'commande' ? `<button class="btn btn-sm btn-gold" onclick="genererFacture('${id}')">🧾 Facture</button>` : ''}
+        ${isValide(q) ? `<button class="btn btn-sm btn-gold" onclick="ouvrirPennylane('${id}')">🧾 Pennylane</button>` : ''}
+        ${q.numFac ? `<button class="btn btn-sm btn-secondary" onclick="genererFacture('${id}')" title="Ancienne facture du site">${q.numFac}</button>` : ''}
         ${q.status === 'commande' ? `<button class="btn btn-sm btn-secondary" onclick="ouvrirModalAcomptePro('${id}')">💶 Acompte</button>` : ''}
         <button class="btn btn-sm btn-secondary" onclick="exportBonDeCommande('${id}')">📄 BC</button>
         <button class="btn btn-sm btn-danger" onclick="deleteQuote('${id}','admin')" title="Supprimer ce devis">🗑 Supprimer</button>
@@ -4031,7 +4036,7 @@ let tdbRecherche = '';
 const tdbNorm = t => String(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 function tdbPasseRecherche(q) {
   if (!tdbRecherche) return true;
-  const txt = tdbNorm([q.client?.prenom, q.client?.nom, q.nomClient, q.proSociete, q.client?.ref, q.numFac, q.client?.ville].join(' '));
+  const txt = tdbNorm([q.client?.prenom, q.client?.nom, q.nomClient, q.proSociete, q.client?.ref, q.numFac, q.numPennylane, q.client?.ville].join(' '));
   return tdbNorm(tdbRecherche).split(/\s+/).filter(Boolean).every(m => txt.includes(m));
 }
 function tdbChercher(v) {
@@ -4079,7 +4084,7 @@ function tdbEcritures() {
     if (d === null) { nonDates.push(q); return; }
     if (d) {
       const solde = tdbHtFacture(q);
-      out.push({ iso: d, ht: solde, type: 'Facture ' + (q.numFac||''), q });
+      out.push({ iso: d, ht: solde, type: 'Facture ' + (q.numPennylane||q.numFac||''), q });
     }
   });
   if (tdbFiltre === 'tous' && !tdbRecherche) (tdbLignesManuelles || []).forEach((l,i) => out.push({ iso: l.date, ht: tdbR2(l.ht), type: 'Saisie manuelle', libelle: l.libelle, manuelIdx: i, mg: { ht: tdbR2(l.ht), cout: tdbR2(l.cout || 0), retro: 0, marge: tdbR2(l.ht - (l.cout || 0)), manuel: !!l.cout } }));
@@ -4803,6 +4808,7 @@ function tdbExportCsv() {
 //  TARIFS DE VENTE (admin)
 // ═══════════════════════════════════════════════════════════════
 function renderCoeffTab() {
+  coeffDevisEdite = null;
   const coeff = getCoeffDirect();
   const input = document.getElementById('coeff-direct-input');
   if (input) { input.value = coeff.toFixed(2); }
@@ -4900,8 +4906,8 @@ function renderDevisDirectTab() {
           <button class="btn btn-gold btn-sm" onclick="exportDevisParticulier('${q.id}')">📄 PDF</button>
           ${isValide(q) ? `<button class="btn btn-secondary btn-sm" onclick="ouvrirModalCFT('${q.id}')">📜 Fin de travaux</button>` : ''}
           ${q.status === 'commande' ? `<button class="btn btn-secondary btn-sm" onclick="ouvrirModalAcompte('${q.id}')">💶 Acompte</button>` : ''}
-          ${q.status === 'commande' || q.status === 'facture' ? `<button class="btn btn-secondary btn-sm" onclick="genererFactureDirecte('${q.id}')">🧾 Facture</button>` : ''}
-          ${q.status === 'cloture' && q.numFac ? `<button class="btn btn-secondary btn-sm" onclick="genererFactureDirecte('${q.id}')" title="${q.numFac}">🧾 ${q.numFac}</button>` : ''}
+          ${isValide(q) ? `<button class="btn btn-secondary btn-sm" onclick="ouvrirPennylane('${q.id}')">🧾 Pennylane</button>` : ''}
+          ${q.numFac ? `<button class="btn btn-secondary btn-sm" onclick="genererFactureDirecte('${q.id}')" title="${q.numFac}">🧾 ${q.numFac}</button>` : ''}
           <button class="btn btn-danger btn-sm" onclick="if(confirm('Supprimer ce devis ?')) { deleteQuote('${q.id}','direct'); }" title="Supprimer">🗑</button>
         </div>
       </div>
@@ -5041,8 +5047,8 @@ function buildDirectQuoteDetail(quoteId) {
         ${isValide(q) ? `<button class="btn btn-secondary btn-sm" onclick="ouvrirModalCoordonnees('${q.id}')">✏️ Modifier coordonnées</button>` : ''}
         ${q.status !== 'commande' && q.status !== 'facture' ? `<button class="btn btn-commande btn-sm" onclick="event.stopPropagation();openCommandeModal('${q.id}')">🛒 Commander</button>` : ''}
         ${q.status === 'commande' ? `<button class="btn btn-secondary btn-sm" onclick="ouvrirModalAcompte('${q.id}')">💶 Acompte</button>` : ''}
-        ${q.status === 'commande' || q.status === 'facture' ? `<button class="btn btn-secondary btn-sm" onclick="genererFactureDirecte('${q.id}')">🧾 Facture</button>` : ''}
-        ${q.status === 'cloture' && q.numFac ? `<button class="btn btn-secondary btn-sm" onclick="genererFactureDirecte('${q.id}')" title="Régénérer ${q.numFac}">🧾 ${q.numFac}</button>` : ''}
+        ${isValide(q) ? `<button class="btn btn-secondary btn-sm" onclick="ouvrirPennylane('${q.id}')">🧾 Pennylane</button>` : ''}
+        ${q.numFac ? `<button class="btn btn-secondary btn-sm" onclick="genererFactureDirecte('${q.id}')" title="Régénérer ${q.numFac}">🧾 ${q.numFac}</button>` : ''}
         <button class="btn btn-danger btn-sm" onclick="if(confirm('Supprimer ce devis définitivement ?')) deleteQuote('${q.id}','direct')">🗑</button>
         <button class="btn btn-secondary btn-sm" onclick="closeDrawer()">× Fermer</button>
       </div>
@@ -6073,6 +6079,7 @@ function removeFormCustomLine(idx) {
 function startNewQuote() {
   quoteMode = 'pro';
   cuisinisteEdite = null;
+  coeffDevisEdite = null;
   devisApresMetreSource = null;
   setTimeout(() => { majBlocPrixPro(); const p = document.getElementById('prixpro-check'); if (p) { p.checked = false; p.disabled = false; } }, 0);
   setTimeout(() => { majBlocRevente(); const e = document.getElementById('revente-coeff'); if (e) e.value = currentUser?.coeffReventeDefaut ? String(currentUser.coeffReventeDefaut).replace('.', ',') : ''; const t = document.getElementById('revente-tva'); if (t) t.value = '10'; }, 0);
@@ -6099,6 +6106,7 @@ function startNewQuote() {
 function startDirectQuote() {
   quoteMode = 'direct';
   cuisinisteEdite = null;
+  coeffDevisEdite = null;
   devisApresMetreSource = null;
   currentEditingQuoteId = null;
   resetFormFields();
@@ -6119,6 +6127,7 @@ function startDirectQuote() {
 
 function backFromForm() {
   cuisinisteEdite = null;
+  coeffDevisEdite = null;
   devisApresMetreSource = null;
   if (quoteMode === 'direct') {
     showAdminView();
@@ -6147,6 +6156,11 @@ function loadQuoteIntoForm(quoteId, isDuplicate, apresMetre, versParticulier) {
   currentEditingQuoteId = isDuplicate ? null : quoteId;
   devisApresMetreSource = (apresMetre && currentUser?.role === 'admin' && quoteMode === 'pro') ? quoteId : null;
   // Admin qui édite le devis d'un cuisiniste : tous les prix du formulaire avec le coefficient de ce cuisiniste
+  coeffDevisEdite = null;
+  if (quoteMode === 'direct' && !isDuplicate) {
+    coeffDevisEdite = Math.round(coeffDuDevisDirect(q) * 10000) / 10000;
+    if (coeffDevisEdite !== appCache._coeff) showToast('Coefficient du devis conservé : × ' + fmt2(coeffDevisEdite));
+  }
   cuisinisteEdite = (currentUser?.role === 'admin' && quoteMode === 'pro')
     ? (db.users[q.proEmail] || null) : null;
   resetFormFields();
@@ -6558,11 +6572,17 @@ function getPrixCred(mat, coloris, epPlan, finition) {
 }
 
 // Prix crédence/m² stocké (pour PDF) : utilise epaisseurCred sauvegardé dans q
+// Coefficient avec lequel un devis particulier a été chiffré (anciens devis : déduit du prix de la pierre enregistré)
+function coeffDuDevisDirect(q) {
+  if (q.coeffDirect > 0) return q.coeffDirect;
+  const base = getColorisPriceBase(q.materiau, q.coloris, q.epaisseur, q.finition);
+  return q.prixMatVente > 0 && base > 0 ? q.prixMatVente / base : getCoeffDirect();
+}
 function getPrixCredFromQuote(q, prixPlanVente) {
   if (q.epaisseurCred === '12') {
     const pBase = getColorisPriceBase(q.materiau, q.coloris, '12', q.finition);
     if (pBase !== null) {
-      if (q.type === 'direct') return Math.round(pBase * getCoeffDirect());
+      if (q.type === 'direct') return Math.round(pBase * coeffDuDevisDirect(q)); // coefficient du devis, pas celui du moment
       // cuisiniste : appliquer coeff via le pro du devis (pas currentUser)
       const db = getDB();
       const pro = db.users[q.proEmail] || {};
@@ -7144,6 +7164,7 @@ function submitQuote(action) {
 
     currentEditingQuoteId = null;
     cuisinisteEdite = null;
+    coeffDevisEdite = null;
   devisApresMetreSource = null;
 
     // Naviguer vers la bonne vue
@@ -8703,6 +8724,96 @@ function ouvrirDocumentPdf(html) {
   const win = window.open(_blobUrl, '_blank');
   if (!win) { alert('Veuillez autoriser les pop-ups pour générer la facture.'); URL.revokeObjectURL(_blobUrl); return; }
   setTimeout(() => URL.revokeObjectURL(_blobUrl), 60000);
+}
+
+// ═══ COPIER POUR PENNYLANE (la facture officielle est émise là-bas) ═══════════
+// Deux lignes : matériaux + façonnage (remise déduite), puis services. Leur somme = total HT net du devis.
+function donneesPennylane(q) {
+  const r2 = v => Math.round(v * 100) / 100;
+  const pro = (q.proEmail && q.type !== 'direct') ? (getDB().users?.[q.proEmail] || { societe: q.proSociete }) : null;
+  // Compte en rétrocommission : c'est le client final qui achète
+  const acheteurPro = pro && !(pro.coeffVenteActif && pro.coeffVente > 1) ? pro : null;
+  const t = computeQuoteTotals(q), tva = tvaPctQuote(q);
+  const lignes = pro ? lignesCuisiniste(q, pro) : lignesParticulier(q);
+  const services = Math.min(t.htNet, r2(lignes.filter(estLigneService).reduce((s, l) => s + l.ht, 0)));
+  const maj = x => String(x || '').toLowerCase().replace(/(^|[\s\-\/(])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+  const desc = [q.materiauLabel || q.materiau, maj(q.coloris), maj(q.finition), q.epaisseur ? q.epaisseur + 'mm' : ''].filter(Boolean).join(' ');
+  const c = q.client || {};
+  const final = [c.civilite, c.prenom, c.nom].filter(Boolean).join(' ');
+  const acomptes = (q.facturesAcompte || []).filter(a => a.montant > 0);
+  return {
+    tva, ht: t.htNet, tvaMontant: t.tvaAmt, ttc: t.ttc, remise: t.remiseAmt, acomptes,
+    reste: r2(t.ttc - acomptes.reduce((s, a) => s + a.montant, 0)),
+    lignes: [
+      { texte: 'Matériaux — ' + desc + ' + Façonnage (découpes, perçages, chants et finitions)', ht: r2(t.htNet - services) },
+      { texte: 'Services (livraison, prise de cote, pose)', ht: services }
+    ].filter(l => l.ht !== 0),
+    complements: lignes.filter(l => l.custom).map(l => l.label),
+    client: acheteurPro
+      ? [['Société', acheteurPro.raisonSociale || acheteurPro.societe], ['SIRET', acheteurPro.siret], ['N° TVA', acheteurPro.tvaIntra], ['Adresse', acheteurPro.adresseFact || acheteurPro.adresse], ['Code postal', acheteurPro.cpFact || acheteurPro.cp], ['Ville', acheteurPro.villeFact || acheteurPro.ville], ['Email', acheteurPro.email]]
+      : [['Client', final], ['Adresse', c.adresse], ['Code postal', c.cp], ['Ville', c.ville], ['Email', c.email], ['Téléphone', c.tel]],
+    estPro: !!acheteurPro,
+    reference: acheteurPro ? (c.ref || c.nom || '') : (c.ref || c.nom || ''),
+    paiement: acheteurPro ? (acheteurPro.conditionsPaiement || '30 jours net') : 'Comptant à réception de facture'
+  };
+}
+
+async function copierTexte(id, btn) {
+  const el = document.getElementById(id); if (!el) return;
+  const txt = el.dataset.copie ?? el.value;
+  try { await navigator.clipboard.writeText(txt); }
+  catch (e) {
+    const z = document.createElement('textarea'); z.value = txt; z.style.cssText = 'position:fixed;opacity:0;';
+    document.body.appendChild(z); z.select(); document.execCommand('copy'); z.remove();
+  }
+  const avant = btn.textContent; btn.textContent = '✓ Copié'; setTimeout(() => { btn.textContent = avant; }, 1200);
+}
+
+function ouvrirPennylane(quoteId) {
+  const q = getDB().quotes.find(x => x.id === quoteId); if (!q) return;
+  const d = donneesPennylane(q);
+  document.getElementById('modal-pennylane')?.remove();
+  let n = 0;
+  const bouton = id => `<button class="btn btn-secondary btn-sm" style="padding:4px 10px;font-size:.72rem;flex-shrink:0;" onclick="copierTexte('${id}',this)">Copier</button>`;
+  const champ = (l, v, copie) => { if (v === undefined || v === null || v === '') return ''; const id = 'pl-' + n++;
+    return `<div style="display:flex;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid #f0ebe0;"><span style="width:105px;flex-shrink:0;color:#7a6f62;font-size:.78rem;">${l}</span><span id="${id}" data-copie="${cftEsc(copie ?? v)}" style="flex:1;overflow-wrap:anywhere;">${cftEsc(v)}</span>${bouton(id)}</div>`; };
+  const titre = t => `<div style="font-weight:600;margin:16px 0 4px;color:#a8842f;">${t}</div>`;
+  const nb = v => v.toFixed(2).replace('.', ',');
+  const jour = x => { const y = new Date(x); return y.getFullYear() + '-' + String(y.getMonth() + 1).padStart(2, '0') + '-' + String(y.getDate()).padStart(2, '0'); };
+  const st = 'style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #d8cfc2;border-radius:6px;font:inherit;"';
+  const m = document.createElement('div'); m.id = 'modal-pennylane';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(20,18,15,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:12px;';
+  m.innerHTML = `<div style="background:#fff;border-radius:10px;max-width:640px;width:100%;max-height:94vh;overflow:auto;padding:20px;box-sizing:border-box;color:#1a1814;font-size:.86rem;">
+    <h3 style="margin:0;">Copier pour Pennylane</h3>
+    ${titre(d.estPro ? 'Client (cuisiniste)' : 'Client')}${d.client.map(([l, v]) => champ(l, v)).join('')}${champ('Référence', d.reference)}${champ('Paiement', d.paiement)}
+    ${d.lignes.map((l, i) => titre('Ligne ' + (i + 1)) + `<div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:4px;"><textarea id="pl-t-${i}" rows="2" ${st}>${cftEsc(l.texte)}</textarea>${bouton('pl-t-' + i)}</div>` + champ('Quantité', '1') + champ('Prix u. HT', fmtEUR(l.ht), nb(l.ht)) + champ('TVA', d.tva + ' %', String(d.tva))).join('')}
+    ${d.remise > 0 ? `<div style="margin-top:8px;color:#a8692a;">Remise de ${fmtEUR(d.remise)} HT déjà déduite de la ligne 1.</div>` : ''}
+    ${d.complements.length ? `<div style="margin-top:8px;color:#a8692a;">La ligne 1 comprend aussi : ${cftEsc(d.complements.join(', '))}. Ajoute-le au libellé si besoin.</div>` : ''}
+    ${titre('À contrôler dans Pennylane')}
+    <div style="background:#faf6ec;border-radius:6px;padding:10px 12px;line-height:1.8;">Total HT : <strong>${fmtEUR(d.ht)}</strong><br>TVA ${d.tva} % : <strong>${fmtEUR(d.tvaMontant)}</strong><br>Total TTC : <strong>${fmtEUR(d.ttc)}</strong>
+      ${d.acomptes.map(a => `<br>Acompte ${cftEsc(a.num || '')} (${cftEsc(a.date || '')}) : − ${fmtEUR(a.montant)}`).join('')}${d.acomptes.length ? `<br>Reste à payer : <strong>${fmtEUR(d.reste)}</strong>` : ''}</div>
+    ${titre('Une fois la facture créée')}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><label style="color:#7a6f62;font-size:.78rem;">Date de la facture<input type="date" id="pl-date" value="${jour(q.factureDateISO || Date.now())}" ${st}></label>
+    <label style="color:#7a6f62;font-size:.78rem;">N° Pennylane (facultatif)<input id="pl-num" value="${cftEsc(q.numPennylane || '')}" placeholder="F-2026-12-31" ${st}></label></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap;"><button class="btn btn-secondary btn-sm" onclick="document.getElementById('modal-pennylane').remove()">Fermer</button>
+    <button class="btn btn-gold btn-sm" id="pl-ok" onclick="validerPennylane('${q.id}')">${q.factureDateISO ? 'Mettre à jour' : 'Marquer facturé'}</button></div></div>`;
+  document.body.appendChild(m);
+}
+
+async function validerPennylane(quoteId) {
+  const q = getDB().quotes.find(x => x.id === quoteId), j = document.getElementById('pl-date').value;
+  if (!q || !j) { alert('Indique la date de la facture.'); return; }
+  const maj = { factureDateISO: new Date(j + 'T12:00:00').toISOString(), numPennylane: document.getElementById('pl-num').value.trim() };
+  if (q.status !== 'cloture') maj.status = 'facture';
+  const b = document.getElementById('pl-ok'); b.disabled = true;
+  try { await fbDb.collection('quotes').doc(quoteId).update(maj); }
+  catch (e) { b.disabled = false; alert('Rien n\'a été enregistré : ' + e.message); return; }
+  Object.assign(q, maj);
+  document.getElementById('modal-pennylane')?.remove();
+  closeDrawer();
+  renderAdminDashboard();
+  if (document.getElementById('tab-tdb')?.classList.contains('active')) renderTableauDeBord();
+  showToast('✓ Dossier facturé, compté dans le tableau de bord');
 }
 
 async function genererFacture(quoteId) {
