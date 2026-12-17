@@ -2364,7 +2364,7 @@ function getCoeffDirect() {
 
 function saveCoeffDirectValue(v) {
   appCache._coeff = v;
-  fbDb.collection('settings').doc('app').set({ coeff: v }, { merge: true }).catch(console.error);
+  fbDb.collection('settings').doc('app').set({ coeff: v }, { merge: true }).catch(erreurEnregistrement);
 }
 
 // ─── Profil société (Intérieur Granit) ─────────────────────────────────────
@@ -2377,7 +2377,7 @@ function getSociete() {
 }
 function saveSociete(data) {
   appCache._societe = data;
-  fbDb.collection('settings').doc('app').set({ societe: data }, { merge: true }).catch(console.error);
+  fbDb.collection('settings').doc('app').set({ societe: data }, { merge: true }).catch(erreurEnregistrement);
 }
 
 // ─── Profil cuisiniste (pro) ────────────────────────────────────────────────
@@ -2449,7 +2449,7 @@ function saveProProfilModal() {
   const champsProfil = ['societe','prenom','nom','tel','email','adresse','cp','ville','siret','web'];
   if (u.modeCoeffRevente) champsProfil.push('coeffReventeDefaut', 'logo');
   const majProfil = {}; champsProfil.forEach(k => { majProfil[k] = u[k] ?? null; });
-  fbDb.collection('users').doc(currentUser.email).update(majProfil).catch(console.error);
+  fbDb.collection('users').doc(currentUser.email).update(majProfil).catch(erreurEnregistrement);
   // Mettre à jour currentUser en mémoire
   currentUser = { ...currentUser, ...u };
   // Rafraîchir le nom affiché dans le header
@@ -2531,25 +2531,31 @@ function saveSocieteModal() {
 
 // ─── Numérotation automatique des factures ─────────────────────────────────
 async function getNextFactureNum() {
+  return prochainNumero('FAC', 'factureCounter', 'factureYear', '_factures');
+}
+
+// Lecture + incrément en une seule opération côté serveur : jamais deux factures avec le même numéro,
+// même avec deux onglets ou deux ordinateurs ouverts
+async function prochainNumero(prefixe, champ, champAnnee, cache) {
   const year = new Date().getFullYear();
-  const fac  = appCache._factures || { counter: 0, year: 0 };
-  const counter = (fac.year === year) ? fac.counter + 1 : 1;
-  appCache._factures = { counter, year };
-  await fbDb.collection('settings').doc('app').set(
-    { factureCounter: counter, factureYear: year }, { merge: true }
-  );
-  return `FAC-${year}-${String(counter).padStart(4,'0')}`;
+  const ref = fbDb.collection('settings').doc('app');
+  try {
+    const counter = await fbDb.runTransaction(async t => {
+      const snap = await t.get(ref), d = snap.exists ? snap.data() : {};
+      const n = d[champAnnee] === year ? (d[champ] || 0) + 1 : 1;
+      t.set(ref, { [champ]: n, [champAnnee]: year }, { merge: true });
+      return n;
+    });
+    appCache[cache] = { counter, year };
+    return `${prefixe}-${year}-${String(counter).padStart(4,'0')}`;
+  } catch (e) {
+    alert('Numéro de facture impossible à attribuer (connexion ?). Aucune facture n\'a été créée : réessaie.');
+    throw e;
+  }
 }
 
 async function getNextAcompteNum() {
-  const year = new Date().getFullYear();
-  const fa   = appCache._acomptes || { counter: 0, year: 0 };
-  const counter = (fa.year === year) ? fa.counter + 1 : 1;
-  appCache._acomptes = { counter, year };
-  await fbDb.collection('settings').doc('app').set(
-    { acompteCounter: counter, acompteYear: year }, { merge: true }
-  );
-  return `FA-${year}-${String(counter).padStart(4,'0')}`;
+  return prochainNumero('FA', 'acompteCounter', 'acompteYear', '_acomptes');
 }
 
 function getColorisPrixDirect(mat, coloris, ep, finition) {
@@ -2868,6 +2874,14 @@ function cleanForFirestore(obj) {
   return clean;
 }
 
+// Neutralise les balises dans les textes saisis (nom de client, commentaire…) avant affichage
+function sansBalises(o) {
+  if (typeof o === 'string') return o.replace(/</g, '‹').replace(/>/g, '›').replace(/"/g, '”');
+  if (Array.isArray(o)) return o.map(sansBalises);
+  if (o && Object.getPrototypeOf(o) === Object.prototype) return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, sansBalises(v)]));
+  return o;
+}
+
 function getDB()    { return appCache; }
 function saveDB(db) { appCache = db; }  // écriture locale ; les mutations écrivent aussi Firestore
 
@@ -2888,11 +2902,11 @@ async function loadAppData() {
   ]);
 
   const users = {};
-  if (estAdmin) usersSnap.forEach(doc => { const key = doc.id.toLowerCase(); users[key] = { ...doc.data(), email: key }; });
+  if (estAdmin) usersSnap.forEach(doc => { const key = doc.id.toLowerCase(); users[key] = { ...sansBalises(doc.data()), email: key }; });
   else if (usersSnap.exists) users[moi] = { ...usersSnap.data(), email: moi };
 
   const quotes = [];
-  quotesSnap.forEach(doc => { quotes.push({ id: doc.id, ...doc.data() }); });
+  quotesSnap.forEach(doc => { quotes.push({ id: doc.id, ...sansBalises(doc.data()) }); });
   quotes.sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt));
 
   appCache = { users, quotes };
@@ -2925,7 +2939,7 @@ function setupRealtimeListeners() {
   const source = moi === ADMIN_EMAIL ? fbDb.collection('quotes') : fbDb.collection('quotes').where('proEmail', '==', moi);
   unsubQuotes = source.onSnapshot(snap => {
     const quotes = [];
-    snap.forEach(doc => quotes.push({ id: doc.id, ...doc.data() }));
+    snap.forEach(doc => quotes.push({ id: doc.id, ...sansBalises(doc.data()) }));
     quotes.sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt));
     appCache.quotes = quotes;
     // Mettre à jour la vue active
@@ -3357,7 +3371,7 @@ function applyRemiseToQuote(quoteId, source) {
   fbDb.collection('quotes').doc(quoteId).update({
     remise: q.remise,
     totalTTC: q.totalTTC
-  }).catch(console.error);
+  }).catch(erreurEnregistrement);
 
   // Rafraîchit l'affichage
   if (source === 'direct') {
@@ -3382,7 +3396,7 @@ function clearRemiseFromQuote(quoteId, source) {
   fbDb.collection('quotes').doc(quoteId).update({
     remise: null,
     totalTTC: q.totalTTC
-  }).catch(console.error);
+  }).catch(erreurEnregistrement);
   if (source === 'direct') {
     renderDevisDirectTab();
     setTimeout(() => openDrawer(buildDirectQuoteDetail(quoteId)), 50);
@@ -3965,7 +3979,7 @@ function updateQuoteStatus(id, status) {
     // Le règlement ne vaut que pour un dossier clôturé (facture émise)
     if (status !== 'cloture' && q.reglement) { q.reglement = null; maj.reglement = null; }
     saveDB(db);
-    fbDb.collection('quotes').doc(id).update(maj).catch(console.error);
+    fbDb.collection('quotes').doc(id).update(maj).catch(erreurEnregistrement);
     renderQuotesTable();
     renderAdminDashboard();
     if (document.getElementById('side-drawer')?.classList.contains('open')) showQuoteDetail(id);
@@ -4094,6 +4108,7 @@ async function chargerDonneesPrivees() {
     tdbCoutsReels = (cr.exists && cr.data().couts) || {};
     tdbLignesManuelles = (tb.exists && tb.data().lignes) || [];
     tdbCharges = (tb.exists && tb.data().charges) || [];
+    tdbVersion = (tb.exists && tb.data().version) || 0;
     tdbRegles = (tb.exists && tb.data().regles) || {};
     tdbFournisseurs = (tb.exists && tb.data().fournisseurs) || [];
     return true;
@@ -4146,7 +4161,13 @@ async function tdbChargerManuel() {
 }
 async function tdbSauverManuel() {
   if (tdbLignesManuelles === null || tdbCharges === null) throw new Error('données non chargées, recharge la page');
-  await refPrive('tableau_bord').set({ lignes: tdbLignesManuelles, charges: tdbCharges, regles: tdbRegles, fournisseurs: tdbFournisseurs }, { merge: true });
+  const suivante = tdbVersion + 1, ref = refPrive('tableau_bord');
+  await fbDb.runTransaction(async t => {
+    const snap = await t.get(ref);
+    if (((snap.exists && snap.data().version) || 0) !== tdbVersion) throw new Error('le tableau de bord a été modifié dans un autre onglet ou sur un autre appareil. Rien n\'a été écrasé : recharge la page, puis refais cette modification.');
+    t.set(ref, { lignes: tdbLignesManuelles, charges: tdbCharges, regles: tdbRegles, fournisseurs: tdbFournisseurs, version: suivante }, { merge: true });
+  });
+  tdbVersion = suivante;
 }
 
 // Marge d'un dossier : HT facturé − coûts fournisseurs − rétrocommission
@@ -4395,6 +4416,7 @@ function tdbResultatsRecherche() {
 }
 
 // ═══ IMPORT DU RELEVÉ BANCAIRE (CSV) ═══════════════════════════
+let tdbVersion = 0;       // évite qu'un deuxième onglet écrase des charges saisies ailleurs
 let tdbRegles = {};       // choix mémorisés par libellé (collection « prive »)
 let tdbFournisseurs = []; // noms à ne pas compter deux fois : jamais écrits dans ce fichier, qui est public
 let tdbImport = null;     // opérations en cours de vérification
@@ -4748,7 +4770,7 @@ async function tdbEffacerDevis(quoteId) {
   db.quotes = db.quotes.filter(x => x.id !== quoteId);
   if (tdbCoutsReels[quoteId] != null) {
     delete tdbCoutsReels[quoteId];
-    refPrive('couts_reels').set({ couts: { [quoteId]: firebase.firestore.FieldValue.delete() } }, { merge: true }).catch(console.error);
+    refPrive('couts_reels').set({ couts: { [quoteId]: firebase.firestore.FieldValue.delete() } }, { merge: true }).catch(erreurEnregistrement);
   }
   document.getElementById('tdb-retrait')?.remove();
   renderTableauDeBord();
@@ -4895,7 +4917,7 @@ async function rebasculerDevisDirect(quoteId) {
   db.quotes[idx].status = 'commande';
   saveDB(db);
   const { id: _id, ...qData } = db.quotes[idx];
-  fbDb.collection('quotes').doc(quoteId).set(cleanForFirestore(qData)).catch(console.error);
+  fbDb.collection('quotes').doc(quoteId).set(cleanForFirestore(qData)).catch(erreurEnregistrement);
   renderDevisDirectTab();
   showToast('✓ Devis repassé en commande');
 }
@@ -4908,7 +4930,7 @@ async function cloturerDevisDirect(quoteId) {
   db.quotes[idx].status = 'cloture';
   saveDB(db);
   const { id: _id, ...qData } = db.quotes[idx];
-  fbDb.collection('quotes').doc(quoteId).set(cleanForFirestore(qData)).catch(console.error);
+  fbDb.collection('quotes').doc(quoteId).set(cleanForFirestore(qData)).catch(erreurEnregistrement);
   renderDevisDirectTab();
   showToast('✓ Devis clôturé');
 }
@@ -5140,7 +5162,7 @@ function addCustomLine(quoteId) {
   if (!db.quotes[idx].lignesCustom) db.quotes[idx].lignesCustom = [];
   db.quotes[idx].lignesCustom.push({ label, pu, ...(pa > 0 ? { pa } : {}) });
   saveDB(db);
-  fbDb.collection('quotes').doc(quoteId).update({ lignesCustom: db.quotes[idx].lignesCustom, ...ajusterTotalLigne(db.quotes[idx], pu) }).catch(console.error);
+  fbDb.collection('quotes').doc(quoteId).update({ lignesCustom: db.quotes[idx].lignesCustom, ...ajusterTotalLigne(db.quotes[idx], pu) }).catch(erreurEnregistrement);
   renderDevisDirectTab();
   setTimeout(() => openDrawer(buildDirectQuoteDetail(quoteId)), 50);
 }
@@ -5153,7 +5175,7 @@ function removeCustomLine(quoteId, lineIdx) {
   const retiree = (db.quotes[idx].lignesCustom||[])[lineIdx];
   db.quotes[idx].lignesCustom = (db.quotes[idx].lignesCustom||[]).filter((_,i) => i !== lineIdx);
   saveDB(db);
-  fbDb.collection('quotes').doc(quoteId).update({ lignesCustom: db.quotes[idx].lignesCustom, ...ajusterTotalLigne(db.quotes[idx], -(parseFloat(retiree?.pu) || 0)) }).catch(console.error);
+  fbDb.collection('quotes').doc(quoteId).update({ lignesCustom: db.quotes[idx].lignesCustom, ...ajusterTotalLigne(db.quotes[idx], -(parseFloat(retiree?.pu) || 0)) }).catch(erreurEnregistrement);
   renderDevisDirectTab();
   setTimeout(() => openDrawer(buildDirectQuoteDetail(quoteId)), 50);
 }
@@ -5384,9 +5406,9 @@ function saveEditClient() {
     delete db.users[origEmail];
     db.quotes.forEach(q => { if (q.proEmail === origEmail) q.proEmail = newEmail; });
     // Firestore : supprimer l'ancien doc user, mettre à jour les devis concernés
-    fbDb.collection('users').doc(origEmail).delete().catch(console.error);
+    fbDb.collection('users').doc(origEmail).delete().catch(erreurEnregistrement);
     db.quotes.filter(q => q.proEmail === newEmail).forEach(q => {
-      fbDb.collection('quotes').doc(q.id).update({ proEmail: newEmail }).catch(console.error);
+      fbDb.collection('quotes').doc(q.id).update({ proEmail: newEmail }).catch(erreurEnregistrement);
     });
   }
   db.users[newEmail] = updated;
@@ -5394,7 +5416,7 @@ function saveEditClient() {
   saveDB(db);
   // Persister le profil mis à jour dans Firestore
   const { password: _pw, ...userDataToSave } = updated; // ne pas stocker le mot de passe en clair
-  fbDb.collection('users').doc(newEmail).set(userDataToSave).catch(console.error);
+  fbDb.collection('users').doc(newEmail).set(userDataToSave).catch(erreurEnregistrement);
   closeEditModal();
   renderAdminDashboard();
 }
@@ -5404,7 +5426,7 @@ function deleteClient(email) {
   const db = getDB();
   delete db.users[email];
   saveDB(db);
-  fbDb.collection('users').doc(email).delete().catch(console.error);
+  fbDb.collection('users').doc(email).delete().catch(erreurEnregistrement);
   renderAdminDashboard();
 }
 
@@ -5451,7 +5473,7 @@ function deleteQuote(quoteId, source) {
   if (!confirm(`Supprimer définitivement le devis de ${clientName} ? Cette action est irréversible.${alerte}`)) return;
   db.quotes = db.quotes.filter(x => x.id !== quoteId);
   saveDB(db);
-  fbDb.collection('quotes').doc(quoteId).delete().catch(console.error);
+  fbDb.collection('quotes').doc(quoteId).delete().catch(erreurEnregistrement);
   if (source === 'admin') {
     closeDrawer();
     renderAdminDashboard();
@@ -5472,7 +5494,7 @@ function updateDirectQuoteStatus(quoteId, newStatus) {
     // Hors statut « commandé », la commande usine ne vaut plus
     if (newStatus !== 'commande' && q.commandeUsine) { q.commandeUsine = null; maj.commandeUsine = null; }
     saveDB(db);
-    fbDb.collection('quotes').doc(quoteId).update(maj).catch(console.error);
+    fbDb.collection('quotes').doc(quoteId).update(maj).catch(erreurEnregistrement);
     renderDevisDirectTab();
     setTimeout(() => openDrawer(buildDirectQuoteDetail(quoteId)), 50);
   }
@@ -7083,7 +7105,7 @@ function submitQuote(action) {
     // Le cuisiniste ne voit pas la remise : il ne doit pas l'effacer en modifiant son devis
     if (original && !isAdmin) quoteData.remise = original.remise ?? null;
     // Admin qui ajuste un devis validé (après métré) : le statut reste celui de la commande
-    if (original && isAdmin && !isDirect && isValide(original) && action !== 'commande') quoteData.status = original.status;
+    if (original && isAdmin && isValide(original) && action !== 'commande') quoteData.status = original.status;
     // Prix calculé avec le coefficient du cuisiniste du devis, pas celui de la personne connectée
     const proDuDevis = !isDirect ? (db.users[quoteData.proEmail] || currentUser) : null;
     if (proDuDevis) quoteData.coeffPro = (proDuDevis.coeffVenteActif && proDuDevis.coeffVente > 1) ? proDuDevis.coeffVente : 1;
@@ -7116,7 +7138,7 @@ function submitQuote(action) {
       const q = db.quotes.find(x => x.id === savedQuoteId);
       if (q) {
         const { id: _id, ...qData } = q;
-        fbDb.collection('quotes').doc(savedQuoteId).set(cleanForFirestore(qData)).catch(console.error);
+        fbDb.collection('quotes').doc(savedQuoteId).set(cleanForFirestore(qData)).catch(erreurEnregistrement);
       }
     }
 
@@ -7171,6 +7193,11 @@ function closeDrawer() {
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
 
 // Toast de confirmation temporaire
+function erreurEnregistrement(e) {
+  console.error(e);
+  alert('⚠️ La dernière modification n\'a PAS été enregistrée.\nRechargez la page puis recommencez.\n\n' + (e?.code === 'permission-denied' ? 'Modification refusée : ce devis a peut-être changé entre-temps.' : (e?.message || '')));
+}
+
 function showToast(msg) {
   let toast = document.getElementById('global-toast');
   if (!toast) {
@@ -8686,12 +8713,14 @@ async function genererFacture(quoteId) {
   const pro = db.users[q.proEmail] || { societe: q.proSociete, email: q.proEmail };
   const factCoeff = (pro.coeffVenteActif && pro.coeffVente > 1) ? pro.coeffVente : 1;
   const clientName = [q.client?.civilite, q.client?.prenom, q.client?.nom].filter(Boolean).join(' ') || '—';
-  const today = new Date().toLocaleDateString('fr-FR', { day:'2-digit', month:'long', year:'numeric' });
+  // Une facture rééditée garde sa date d'origine
+  const dateFac = q.factureDateISO ? new Date(q.factureDateISO) : new Date();
+  const today = dateFac.toLocaleDateString('fr-FR', { day:'2-digit', month:'long', year:'numeric' });
   const numFac = q.numFac || await getNextFactureNum();
   if (!q.numFac || !q.factureDateISO) {
-    const _maj = { numFac, factureDateISO: q.factureDateISO || new Date().toISOString() };
+    const _maj = { numFac, factureDateISO: dateFac.toISOString() };
     Object.assign(q, _maj);
-    fbDb.collection('quotes').doc(quoteId).update(_maj).catch(console.error);
+    fbDb.collection('quotes').doc(quoteId).update(_maj).catch(erreurEnregistrement);
   }
 
   // Calcul date d'échéance
@@ -8699,7 +8728,7 @@ async function genererFacture(quoteId) {
   let echeance = '—';
   const daysMatch = condPay.match(/(\d+)\s*jours/);
   if (daysMatch) {
-    const d = new Date(); d.setDate(d.getDate() + parseInt(daysMatch[1]));
+    const d = new Date(dateFac); d.setDate(d.getDate() + parseInt(daysMatch[1]));
     if (condPay.includes('fin de mois')) { d.setMonth(d.getMonth()+1); d.setDate(0); }
     echeance = d.toLocaleDateString('fr-FR', { day:'2-digit', month:'long', year:'numeric' });
   } else if (condPay === 'Comptant à réception de facture') {
@@ -8989,7 +9018,7 @@ ${s.iban ? `<div style="margin-top:16px;font-size:8.5pt;color:#7a6f62;padding:10
   // Sauvegarder dans Firebase
   const faEntry = { num: numFA, montant: montantTTC, date: today, dateISO: new Date().toISOString() };
   const updatedFA = [...(q.facturesAcompte || []), faEntry];
-  fbDb.collection('quotes').doc(quoteId).update({ facturesAcompte: updatedFA }).catch(console.error);
+  fbDb.collection('quotes').doc(quoteId).update({ facturesAcompte: updatedFA }).catch(erreurEnregistrement);
   const _db = getDB();
   const _qi = _db.quotes.findIndex(x => x.id === quoteId);
   if (_qi >= 0) { _db.quotes[_qi].facturesAcompte = updatedFA; saveDB(_db); }
@@ -9057,7 +9086,9 @@ async function _genererFactureDirecte(quoteId, acomptes) {
   if (!q) return;
   const s = getSociete();
   const clientName = [q.client?.civilite, q.client?.prenom, q.client?.nom].filter(Boolean).join(' ') || '—';
-  const today = new Date().toLocaleDateString('fr-FR', { day:'2-digit', month:'long', year:'numeric' });
+  // Une facture rééditée garde sa date d'origine (sinon elle changerait de mois dans le tableau de bord)
+  const dateFac = q.factureDateISO ? new Date(q.factureDateISO) : new Date();
+  const today = dateFac.toLocaleDateString('fr-FR', { day:'2-digit', month:'long', year:'numeric' });
   // Réutiliser le numéro de facture existant si déjà facturé, sinon en créer un nouveau
   const numFac = q.numFac || await getNextFactureNum();
 
@@ -9224,12 +9255,12 @@ ${(s.iban||s.bic||s.banque)?`<div class="rib-box">
   const _blob = new Blob([html], { type: 'text/html; charset=utf-8' });
   const _blobUrl = URL.createObjectURL(_blob);
   const win = window.open(_blobUrl, '_blank');
-  if (!win) { alert('Veuillez autoriser les pop-ups pour générer la facture.'); URL.revokeObjectURL(_blobUrl); return; }
+  if (!win) alert('La facture est enregistrée, mais la fenêtre a été bloquée. Autorise les pop-ups puis rouvre-la.');
   setTimeout(() => URL.revokeObjectURL(_blobUrl), 60000);
 
   // Sauvegarder le numéro de facture et les acomptes pour pouvoir régénérer
-  const factureData = { numFac, factureDateISO: new Date().toISOString(), factureAcomptes: acomptes, status: 'cloture' };
-  fbDb.collection('quotes').doc(quoteId).update(factureData).catch(console.error);
+  const factureData = { numFac, factureDateISO: dateFac.toISOString(), factureAcomptes: acomptes, status: 'cloture' };
+  fbDb.collection('quotes').doc(quoteId).update(factureData).catch(erreurEnregistrement);
   const _db = getDB();
   const _qi = _db.quotes.findIndex(x => x.id === quoteId);
   if (_qi >= 0) { Object.assign(_db.quotes[_qi], factureData); saveDB(_db); }
@@ -9989,8 +10020,9 @@ async function renderAchatsTab() {
             count++;
           }
         }
-        await fbDb.collection('settings').doc('prix-vente-overrides')
-          .set(pvData, { merge: true }).catch(e => console.error(e));
+        try { await fbDb.collection('settings').doc('prix-vente-overrides').set(pvData, { merge: true }); }
+        catch (e) { erreurEnregistrement(e); return; }
+        Object.assign(pvOverridesRaw, pvData);
         b.textContent = '✓ ' + count + ' prix mis à jour';
         b.style.background = 'var(--success)';
         setTimeout(() => renderAchatsTab(), 800);
@@ -10834,33 +10866,28 @@ async function saveColoris() {
   }
 
   const colorisKey = existingKey || nameRaw;
-  if (!catalogueOverrides[mat]) catalogueOverrides[mat] = {};
-  catalogueOverrides[mat][colorisKey] = entries;
-  if (!COLORIS_DATA[mat]) COLORIS_DATA[mat] = {};
-  COLORIS_DATA[mat][colorisKey] = entries;
+  // Les prix saisis ici remplacent ceux de l'onglet Prix d'achat, sinon l'ancien prix reviendrait
+  const prefixe = aKeyToDocId(mat + '|' + colorisKey + '|'), pv = {};
+  for (const id of Object.keys(pvOverridesRaw)) if (id.startsWith(prefixe)) pv[id] = null;
+  entries.forEach(x => Object.entries(x.e).forEach(([ep, prix]) => { pv[aKeyToDocId(mat + '|' + colorisKey + '|' + x.f + '|' + ep)] = prix; }));
 
   try {
-    // Mise à jour ciblée sur ce coloris uniquement (évite les conflits de merge)
-    await fbDb.collection('catalogue').doc('overrides').update({
-      [`${mat}.${colorisKey}`]: cleanForFirestore(entries)
-    });
-    closeAddColorisModal();
-    renderCatalogueTab();
-    showCatalogueToast('✓ Coloris enregistré');
+    const pvMaj = {};
+    for (const [id, prix] of Object.entries(pv)) pvMaj[id] = prix === null ? firebase.firestore.FieldValue.delete() : prix;
+    const lot = fbDb.batch();
+    lot.set(fbDb.collection('catalogue').doc('overrides'), { [mat]: { [colorisKey]: cleanForFirestore(entries) } }, { merge: true });
+    lot.set(fbDb.collection('settings').doc('prix-vente-overrides'), pvMaj, { merge: true });
+    await lot.commit();
   } catch(e) {
-    // Fallback si le document n'existe pas encore
-    if (e.code === 'not-found') {
-      await fbDb.collection('catalogue').doc('overrides').set(
-        cleanForFirestore(catalogueOverrides), { merge: true }
-      );
-      closeAddColorisModal();
-      renderCatalogueTab();
-      showCatalogueToast('✓ Coloris enregistré');
-    } else {
-      errEl.textContent = 'Erreur de sauvegarde : ' + e.message;
-      errEl.style.display = 'block';
-    }
+    errEl.textContent = 'Erreur de sauvegarde : ' + e.message;
+    errEl.style.display = 'block'; return;
   }
+  for (const [id, prix] of Object.entries(pv)) { if (prix === null) delete pvOverridesRaw[id]; else pvOverridesRaw[id] = prix; }
+  (catalogueOverrides[mat] = catalogueOverrides[mat] || {})[colorisKey] = entries;
+  applyCatalogueOverrides();
+  closeAddColorisModal();
+  renderCatalogueTab();
+  showCatalogueToast('✓ Coloris enregistré');
 }
 
 async function deleteColoris(mat, colorisName) {
@@ -11286,7 +11313,7 @@ async function migrerTotauxProQuotes() {
   }
 
   alert(`Migration terminée.\n✓ ${updated} devis mis à jour${errors > 0 ? `\n✗ ${errors} erreurs` : ''}`);
-  renderAdminQuotesTable();
+  renderAdminDashboard();
 }
 </script>
 <div class="coloris-lightbox" id="coloris-lightbox" onclick="closeLightbox()">
