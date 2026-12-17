@@ -3249,7 +3249,7 @@ function renderQuotesTable() {
         const d = isValide(q) ? q.commande?.dateInstall : null;
         return `<td class="secondary" style="font-weight:${d?'600':'400'};color:${d?'var(--stone)':'var(--stone-light)'};">${d ? new Date(d).toLocaleDateString('fr-FR') : '—'}</td>`;
       })()}
-      <td>${statusTag(q.status, q)}${badgeRevente(q)}</td>
+      <td>${statusTag(q.status, q)}${badgeRevente(q)}${badgeMasque(q)}</td>
     </tr>`;
   }).join('');
 }
@@ -3806,7 +3806,8 @@ async function showQuoteDetail(id) {
         <button class="btn btn-gold btn-sm" title="Crée une copie ajustée (devis après métré) sur le compte du cuisiniste ; le devis d'origine reste inchangé" onclick="closeDrawer();loadQuoteIntoForm('${id}', true, true)">✏️ Éditer le devis</button>
         ${q.type !== 'direct' && q.proEmail ? `<button class="btn btn-secondary btn-sm" title="Crée un nouveau devis particulier (prix particuliers) avec les mêmes client, matériau, dimensions et options ; le devis du magasin reste inchangé" onclick="closeDrawer();loadQuoteIntoForm('${id}', true, false, true)">👤 Basculer en devis particulier</button>` : ''}
         ${isValide(q) ? `<button class="btn btn-secondary btn-sm" onclick="closeDrawer();ouvrirModalCFT('${id}')">📜 Fin de travaux</button>` : ''}
-        ${badgeRevente(q)}
+        ${badgeRevente(q)}${badgeMasque(q)}
+        ${q.masqueCuisiniste ? `<button class="btn btn-sm btn-secondary" onclick="retablirDevisCuisiniste('${id}')">↩ Rétablir chez le cuisiniste</button>` : ''}
         <select class="status-select" onchange="updateQuoteStatus('${id}',this.value)">
           <option value="nouveau" ${q.status==='nouveau'?'selected':''}>Nouvelle</option>
           <option value="en_cours" ${q.status==='en_cours'?'selected':''}>En cours</option>
@@ -3995,6 +3996,7 @@ function tdbChercher(v) {
   }, 250);
 }
 function tdbPasseFiltre(q) {
+  if (q.tdbExclu) return false;
   if (!tdbPasseRecherche(q)) return false;
   if (tdbFiltre === 'tous') return true;
   if (tdbFiltre === 'pro') return tdbEstPro(q);
@@ -4237,7 +4239,7 @@ async function renderTableauDeBord() {
       <td class="r">${g && g.retro ? tdbEur(g.retro) : ''}</td>
       <td class="r">${g ? (g.marge==null?'—':tdbEur(g.marge)) : tdbEur(e.ht)}</td>
       <td class="r">${g && g.marge!=null && e.ht ? tdbPctPill(g.marge/e.ht*100) : ''}</td>
-      <td class="r">${e.q ? `<button class="t-btn sm" onclick="tdbDefinirDate('${e.q.id}')">📅</button>` : `<button class="t-btn sm" onclick="tdbSupprimerManuel(${e.manuelIdx})">✕</button>`}</td></tr>`; }).join('')
+      <td class="r">${e.q ? `<button class="t-btn sm" onclick="tdbDefinirDate('${e.q.id}')">📅</button> <button class="t-btn sm" title="Retirer ou supprimer ce dossier" onclick="tdbOuvrirRetrait('${e.q.id}')">🗑</button>` : `<button class="t-btn sm" onclick="tdbSupprimerManuel(${e.manuelIdx})">✕</button>`}</td></tr>`; }).join('')
       || '<tr><td colspan="9" style="color:#8a7f72">Aucune facture ce mois-ci.</td></tr>';
     const chRows = m.ch.map(c => `<tr><td>${new Date(c.date).toLocaleDateString('fr-FR')}</td><td>${c.categorie||''}</td><td>${c.libelle||''}</td>
       <td class="r">${tdbEur(c.ttc)}</td><td class="r">${c.tva ?? 20} %</td><td class="r">${tdbEur(tdbChargesHT(c))}</td>
@@ -4269,12 +4271,12 @@ async function renderTableauDeBord() {
 
   const carnetRows = carnet.sort((a,b) => (a.pose||'z').localeCompare(b.pose||'z')).map(c => `<tr>
     <td>${tdbClient(c.q)}</td><td>${c.q.client?.ref||''}</td><td>${c.pose ? new Date(c.pose).toLocaleDateString('fr-FR') : '—'}</td>
-    <td class="r">${tdbEur(c.reste)}</td><td class="r"><button class="t-btn sm pri" onclick="tdbMarquerFacture('${c.q.id}')">Marquer facturé</button></td></tr>`).join('')
+    <td class="r">${tdbEur(c.reste)}</td><td class="r"><button class="t-btn sm pri" onclick="tdbMarquerFacture('${c.q.id}')">Marquer facturé</button> <button class="t-btn sm" title="Retirer ou supprimer ce dossier" onclick="tdbOuvrirRetrait('${c.q.id}')">🗑</button></td></tr>`).join('')
     || '<tr><td colspan="5" style="color:#8a7f72">Aucune commande en attente de facturation.</td></tr>';
 
   const nonDatesHtml = nonDates.length ? `<div class="panel warn"><h3>⚠️ ${nonDates.length} dossier(s) facturé(s) sans date — à dater pour être comptés</h3>
     <div class="scroll"><table>${nonDates.map(q => `<tr><td>${tdbClient(q)}</td><td>${q.numFac||''}</td><td class="r">${tdbEur(tdbHtFacture(q))}</td>
-      <td class="r"><button class="t-btn sm" onclick="tdbDefinirDate('${q.id}')">📅 Dater</button></td></tr>`).join('')}</table></div></div>` : '';
+      <td class="r"><button class="t-btn sm" onclick="tdbDefinirDate('${q.id}')">📅 Dater</button> <button class="t-btn sm" title="Retirer ou supprimer ce dossier" onclick="tdbOuvrirRetrait('${q.id}')">🗑</button></td></tr>`).join('')}</table></div></div>` : '';
 
   const tous = tdbFiltre === 'tous' && !tdbRecherche;
   root.innerHTML = `
@@ -4317,7 +4319,8 @@ async function renderTableauDeBord() {
     ${detail}
     ${nonDatesHtml}
     ${tdbRecherche ? tdbResultatsRecherche() : ''}
-    <div class="panel"><h3>Carnet de commandes — à facturer</h3><div class="scroll"><table><thead><tr><th>Client</th><th>Réf.</th><th>Pose prévue</th><th class="r">Montant HT</th><th></th></tr></thead><tbody>${carnetRows}</tbody></table></div></div>`;
+    <div class="panel"><h3>Carnet de commandes — à facturer</h3><div class="scroll"><table><thead><tr><th>Client</th><th>Réf.</th><th>Pose prévue</th><th class="r">Montant HT</th><th></th></tr></thead><tbody>${carnetRows}</tbody></table></div></div>
+    ${tdbRetiresHtml()}`;
 }
 
 async function tdbModifierCout(quoteId) {
@@ -4347,7 +4350,7 @@ function tdbResultatsRecherche() {
     <td>${q.factureDateISO ? new Date(q.factureDateISO).toLocaleDateString('fr-FR') : '—'}</td>
     <td class="r">${tdbEur(g.ht)}</td><td class="r">${g.cout==null?'?':tdbEur(g.cout)+(g.manuel?' ✋':'')}</td>
     <td class="r">${g.marge==null?'—':tdbEur(g.marge)}</td><td class="r">${g.marge!=null&&g.ht?tdbPctPill(g.marge/g.ht*100):''}</td>
-    <td class="r" style="white-space:nowrap"><button class="t-btn sm" title="Modifier le coût fournisseur" onclick="tdbModifierCout('${q.id}')">✏️</button>${q.factureDateISO?` <button class="t-btn sm" onclick="tdbDefinirDate('${q.id}')">📅</button>`:''}</td></tr>`; }).join('')
+    <td class="r" style="white-space:nowrap"><button class="t-btn sm" title="Modifier le coût fournisseur" onclick="tdbModifierCout('${q.id}')">✏️</button>${q.factureDateISO?` <button class="t-btn sm" onclick="tdbDefinirDate('${q.id}')">📅</button>`:''} <button class="t-btn sm" title="Retirer ou supprimer ce dossier" onclick="tdbOuvrirRetrait('${q.id}')">🗑</button></td></tr>`; }).join('')
     || '<tr><td colspan="9" style="color:#8a7f72">Aucun dossier trouvé.</td></tr>';
   return `<div class="panel"><h3>Résultats de recherche — toutes années (${qs.length})</h3><div class="scroll"><table><thead><tr><th>Client</th><th>Réf.</th><th>Statut</th><th>Facturé le</th><th class="r">CA HT</th><th class="r">Coût fourn.</th><th class="r">Marge</th><th class="r">%</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
@@ -4412,6 +4415,49 @@ async function tdbModifierCoutManuel(i) {
   if (isNaN(c)) { alert('Coût invalide'); return; }
   l.cout = tdbR2(c);
   try { await tdbSauverManuel(); } catch (e) { alert('Erreur : ' + e.message); }
+  renderTableauDeBord();
+}
+// Dossiers retirés du tableau de bord : le devis reste dans les listes, il n'est plus compté ici
+function tdbRetiresHtml() {
+  const qs = (getDB().quotes || []).filter(q => q.tdbExclu);
+  if (!qs.length) return '';
+  return `<details class="panel"><summary style="cursor:pointer;font-size:.85rem;color:#8a7f72">Dossiers retirés du tableau de bord (${qs.length})</summary>
+    <div class="scroll"><table>${qs.map(q => `<tr><td>${tdbClient(q)}</td><td>${q.numFac||''}</td><td class="r">${tdbEur(tdbHtFacture(q))}</td>
+      <td class="r"><button class="t-btn sm" onclick="tdbRetirer('${q.id}', false)">↩ Remettre</button></td></tr>`).join('')}</table></div></details>`;
+}
+function tdbOuvrirRetrait(quoteId) {
+  const q = getDB().quotes.find(x => x.id === quoteId); if (!q) return;
+  document.getElementById('tdb-retrait')?.remove();
+  const m = document.createElement('div'); m.id = 'tdb-retrait';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(20,18,15,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;';
+  m.innerHTML = `<div style="background:#fff;border-radius:10px;max-width:460px;width:100%;padding:22px;color:#1a1814;">
+    <h3 style="margin:0 0 4px;">${tdbClient(q)}</h3>
+    <div style="font-size:.85rem;color:#7a6f62;margin-bottom:16px;">${tdbEur(tdbHtFacture(q))} HT${q.numFac ? ' · Facture ' + q.numFac : ''}</div>
+    <button class="btn btn-gold btn-sm" style="width:100%;" onclick="tdbRetirer('${q.id}', true)">Retirer du tableau de bord</button>
+    <div style="font-size:.78rem;color:#7a6f62;margin:5px 0 14px;">Le dossier n'est plus compté ici. Le devis est conservé et tu peux le remettre.</div>
+    <button class="btn btn-danger btn-sm" style="width:100%;" onclick="tdbEffacerDevis('${q.id}')">Supprimer définitivement le devis</button>
+    <div style="font-size:.78rem;color:#7a6f62;margin:5px 0 14px;">Effacé partout, y compris chez le cuisiniste. Irréversible. Pour un devis de test.${q.numFac ? ' <strong style="color:#b3392f;">Une facture porte le n° ' + q.numFac + ' : ne supprime pas si elle a été envoyée.</strong>' : ''}</div>
+    <button class="btn btn-secondary btn-sm" style="width:100%;" onclick="document.getElementById('tdb-retrait').remove()">Annuler</button></div>`;
+  document.body.appendChild(m);
+}
+async function tdbRetirer(quoteId, exclu) {
+  try { await fbDb.collection('quotes').doc(quoteId).update({ tdbExclu: exclu }); }
+  catch (e) { alert('Erreur : ' + e.message); return; }
+  const q = getDB().quotes.find(x => x.id === quoteId); if (q) q.tdbExclu = exclu;
+  document.getElementById('tdb-retrait')?.remove();
+  renderTableauDeBord();
+}
+async function tdbEffacerDevis(quoteId) {
+  const db = getDB(); const q = db.quotes.find(x => x.id === quoteId); if (!q) return;
+  if (!confirm('Effacer pour toujours le devis de ' + tdbClient(q) + ' ?')) return;
+  try { await fbDb.collection('quotes').doc(quoteId).delete(); }
+  catch (e) { alert('Suppression impossible : ' + e.message); return; }
+  db.quotes = db.quotes.filter(x => x.id !== quoteId);
+  if (tdbCoutsReels[quoteId] != null) {
+    delete tdbCoutsReels[quoteId];
+    refPrive('couts_reels').set({ couts: { [quoteId]: firebase.firestore.FieldValue.delete() } }, { merge: true }).catch(console.error);
+  }
+  document.getElementById('tdb-retrait')?.remove();
   renderTableauDeBord();
 }
 async function tdbSupprimerManuel(i) {
@@ -5069,12 +5115,47 @@ function deleteClient(email) {
   renderAdminDashboard();
 }
 
+// Devis commandé, facturé, clôturé ou avec une facture d'acompte : jamais effacé par un cuisiniste
+const MSG_DEVIS_VERROUILLE = 'Ce devis est déjà commandé ou facturé : il ne peut plus être modifié. Dupliquez-le pour en faire un nouveau, ou contactez Intérieur Granit.';
+function devisAConserver(q) {
+  return isValide(q) || !!q.numFac || !!q.factureDateISO || (q.facturesAcompte || []).length > 0;
+}
+
+// Le devis disparaît de l'espace du cuisiniste mais reste entier côté admin
+async function masquerDevisCuisiniste(q, clientName) {
+  if (!confirm(`Retirer le devis de ${clientName} de votre liste ? Intérieur Granit en conserve une copie.`)) return;
+  const maj = { masqueCuisiniste: true, masqueCuisinisteLe: new Date().toISOString() };
+  try { await fbDb.collection('quotes').doc(q.id).update(maj); }
+  catch (e) { alert('Suppression impossible : ' + e.message); return; }
+  const actuel = getDB().quotes.find(x => x.id === q.id);
+  if (actuel) Object.assign(actuel, maj);
+  closeDrawer();
+  renderProQuotes();
+}
+
+async function retablirDevisCuisiniste(quoteId) {
+  const maj = { masqueCuisiniste: false, masqueCuisinisteLe: null };
+  try { await fbDb.collection('quotes').doc(quoteId).update(maj); }
+  catch (e) { alert('Erreur : ' + e.message); return; }
+  const q = getDB().quotes.find(x => x.id === quoteId);
+  if (q) Object.assign(q, maj);
+  closeDrawer();
+  renderAdminDashboard();
+  showToast('✓ Devis de nouveau visible par le cuisiniste');
+}
+
+function badgeMasque(q) {
+  return q.masqueCuisiniste ? ` <span class="tag" style="background:#f8e1df;color:#b3392f;" title="Retiré par le cuisiniste de son espace${q.masqueCuisinisteLe ? ' le ' + new Date(q.masqueCuisinisteLe).toLocaleDateString('fr-FR') : ''}. Le devis reste compté ici.">Supprimé par le cuisiniste</span>` : '';
+}
+
 function deleteQuote(quoteId, source) {
   const db = getDB();
   const q = db.quotes.find(x => x.id === quoteId);
   if (!q) return;
   const clientName = [q.client?.prenom, q.client?.nom].filter(Boolean).join(' ') || 'ce devis';
-  if (!confirm(`Supprimer définitivement le devis de ${clientName} ? Cette action est irréversible.`)) return;
+  if (source === 'pro' && devisAConserver(q)) { masquerDevisCuisiniste(q, clientName); return; }
+  const alerte = devisAConserver(q) ? '\n\n⚠️ Ce devis est commandé ou facturé : il disparaîtra aussi du tableau de bord et du chiffre d\'affaires.' : '';
+  if (!confirm(`Supprimer définitivement le devis de ${clientName} ? Cette action est irréversible.${alerte}`)) return;
   db.quotes = db.quotes.filter(x => x.id !== quoteId);
   saveDB(db);
   fbDb.collection('quotes').doc(quoteId).delete().catch(console.error);
@@ -5111,7 +5192,7 @@ let allProQuotes = []; // cache pour la recherche
 
 function renderProQuotes() {
   const db = getDB();
-  allProQuotes = db.quotes.filter(q => q.proEmail === currentUser.email)
+  allProQuotes = db.quotes.filter(q => q.proEmail === currentUser.email && !q.masqueCuisiniste)
                           .sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
   filterProQuotes();
 }
@@ -5453,7 +5534,7 @@ function showProQuoteDetail(id) {
     ${blocReventeDetail(q)}
     ${buildAdresseEditor(q)}
     <div class="pro-detail-actions">
-      <button class="btn btn-primary btn-sm" onclick="loadQuoteIntoForm('${id}', false)">✏️ Modifier</button>
+      ${devisAConserver(q) ? '' : `<button class="btn btn-primary btn-sm" onclick="loadQuoteIntoForm('${id}', false)">✏️ Modifier</button>`}
       <button class="btn btn-secondary btn-sm" onclick="document.getElementById('adr-edit-${id}').hidden=false">📍 Modifier l'adresse</button>
       <button class="btn btn-secondary btn-sm" onclick="loadQuoteIntoForm('${id}', true)">⧉ Dupliquer</button>
       ${cmdAction}
@@ -5743,6 +5824,7 @@ function loadQuoteIntoForm(quoteId, isDuplicate, apresMetre, versParticulier) {
   const db = getDB();
   const q = db.quotes.find(x => x.id === quoteId);
   if (!q) return;
+  if (!isDuplicate && currentUser?.role !== 'admin' && devisAConserver(q)) { alert(MSG_DEVIS_VERROUILLE); return; }
   // versParticulier : copie d'un devis magasin en devis particulier (admin) — l'original reste inchangé
   if (versParticulier && currentUser?.role !== 'admin') versParticulier = false;
   quoteMode = (versParticulier || q.type === 'direct') ? 'direct' : 'pro';
@@ -6634,6 +6716,9 @@ function submitQuote(action) {
     const db = getDB();
     const isEdit = !!currentEditingQuoteId;
     const isDirect = quoteMode === 'direct';
+    // Devis commandé ou facturé entre-temps : le cuisiniste ne peut plus l'écraser
+    const enCours = isEdit ? db.quotes.find(x => x.id === currentEditingQuoteId) : null;
+    if (enCours && currentUser?.role !== 'admin' && devisAConserver(enCours)) { alert(MSG_DEVIS_VERROUILLE); return; }
 
     const quoteData = {
       proEmail: currentUser.email,
