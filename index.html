@@ -3002,6 +3002,7 @@ function sendResetForClient(email) {
 function doLogout() {
   if (unsubQuotes)    { unsubQuotes();    unsubQuotes    = null; }
   if (unsubCatalogue) { unsubCatalogue(); unsubCatalogue = null; }
+  aLoaded = false; aCache = {}; fLoaded = false; fCache = {};
   fbAuth.signOut().catch(() => {});
   currentUser = null;
   appCache = { users: {}, quotes: [] };
@@ -4196,7 +4197,8 @@ async function renderTableauDeBord() {
     root.innerHTML = '<div class="panel warn">Impossible de charger les charges et les coûts réels. Rien n\'a été perdu : recharge la page.</div>';
     return;
   }
-  try { if (typeof aLoad === 'function') await aLoad(); } catch (e) {}
+  await aLoad(); await fLoad();
+  const prixAchatKO = !aLoaded || !fLoaded;
   const db = getDB();
   const { out, nonDates } = tdbEcritures();
   const vide = () => ({ ht: 0, cout: 0, retro: 0, marge: 0, sansPA: 0, n: new Set(), lignes: [], charges: 0, chargesTTC: 0, ch: [] });
@@ -4308,6 +4310,7 @@ async function renderTableauDeBord() {
       <div class="kpi"><div class="l">Mois en cours</div><div class="v">${moisCourant!=null?tdbEur(cur[moisCourant].ht):'—'}</div><div class="s">${moisCourant!=null?'Marge '+tdbEur(cur[moisCourant].marge):''}</div></div>
       <div class="kpi"><div class="l">Carnet de commandes</div><div class="v">${tdbEur(totCarnet)}</div><div class="s">${carnet.length} commande(s) à facturer</div></div>
     </div>
+    ${prixAchatKO ? `<div class="panel warn">Les prix d'achat n'ont pas pu être chargés : les marges affichées sont fausses. Recharge la page.</div>` : ''}
     ${sansPA ? `<div class="panel warn" style="font-size:.84rem;padding:10px 16px">${sansPA} facture(s) sans prix d'achat renseigné : leur coût fournisseur est compté à 0 € (marge surestimée). Complète l'onglet Prix d'achat.</div>` : ''}
     <div class="grid2">
       <div class="panel"><h3><span>Évolution mensuelle</span><span class="leg"><span><i style="background:#9c6b3c"></i>CA</span><span><i style="background:#2e7d4f"></i>Marge</span>${tous?'<span><i style="background:#c9776c"></i>Charges</span>':''}<span><i style="background:#e6ddd0"></i>CA ${tdbAnnee-1}</span></span></h3>
@@ -9485,12 +9488,16 @@ const FACONNAGE_ITEMS = [
 
 async function fLoad() {
   if (fLoaded) return;
-  fCache = {};
+  // Un échec (ex. avant la connexion) n'est pas retenu : le prochain appel réessaie
   try {
     const snap = await fbDb.collection('achats-faconnage').get();
-    snap.forEach(doc => { fCache[doc.id] = doc.data().prix || null; });
-  } catch(e) {}
-  fLoaded = true;
+    const prix = {};
+    snap.forEach(doc => { prix[doc.id] = doc.data().prix || null; });
+    fCache = prix;
+    fLoaded = true;
+  } catch(e) {
+    if (e && e.code === 'permission-denied') fCache = {};
+  }
 }
 
 async function fSaveOne(key, prix) {
@@ -9698,12 +9705,16 @@ async function initFaconnage() { await fLoad(); }
 
 async function aLoad() {
   if (aLoaded) return;
-  aCache = {};
+  // Un échec (ex. avant la connexion) n'est pas retenu : le prochain appel réessaie
   try {
     const snap = await fbDb.collection('achats').get();
-    snap.forEach(doc => { aCache[doc.id] = doc.data().prix || null; });
-  } catch(e) {}
-  aLoaded = true;
+    const prix = {};
+    snap.forEach(doc => { prix[doc.id] = doc.data().prix || null; });
+    aCache = prix;
+    aLoaded = true;
+  } catch(e) {
+    if (e && e.code === 'permission-denied') aCache = {};
+  }
 }
 
 async function aSaveOne(key, prix) {
