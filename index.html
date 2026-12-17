@@ -2879,6 +2879,10 @@ async function loadAppData() {
     appCache._factures = { counter: 0, year: 0 };
     appCache._acomptes = { counter: 0, year: 0 };
   }
+
+  // Données confidentielles (charges, coûts usine réels) : admin seulement
+  tdbLignesManuelles = null; tdbCharges = null; tdbCoutsReels = {};
+  if (estAdmin) await chargerDonneesPrivees();
 }
 
 // ─── Listener temps réel (admin uniquement) ────────────────────
@@ -3500,8 +3504,8 @@ function buildCoutsSection(q) {
   const cf = calcCoutsFournisseurs(q);
   if (!cf) return '';
   const { pa, surfPlans, surfCred, surf, isGC, ti, paCred12, coutMat, nbTranches, chute, lignes, coutTotal: coutCalc } = cf;
-  const coutManuel = q.coutFournisseurManuel != null;
-  const coutTotal = coutManuel ? q.coutFournisseurManuel : coutCalc;
+  const coutManuel = coutReel(q) != null;
+  const coutTotal = coutManuel ? coutReel(q) : coutCalc;
   const t = computeQuoteTotals(q);
   const pv = t.htNet || 0;
   if (!pv) return '';
@@ -3978,7 +3982,7 @@ let tdbRecherche = '';
 const tdbNorm = t => String(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 function tdbPasseRecherche(q) {
   if (!tdbRecherche) return true;
-  const txt = tdbNorm([q.client?.prenom, q.client?.nom, q.nomClient, q.proSociete, q.refChantier, q.numFac, q.client?.ville].join(' '));
+  const txt = tdbNorm([q.client?.prenom, q.client?.nom, q.nomClient, q.proSociete, q.client?.ref, q.numFac, q.client?.ville].join(' '));
   return tdbNorm(tdbRecherche).split(/\s+/).filter(Boolean).every(m => txt.includes(m));
 }
 function tdbChercher(v) {
@@ -4038,16 +4042,73 @@ function tdbCarnet() {
 }
 
 let tdbCharges = null;
-async function tdbChargerManuel() {
-  if (tdbLignesManuelles !== null && tdbCharges !== null) return;
+let tdbCoutsReels = {};   // coûts usine réels par devis — collection « prive », admin seulement
+const refPrive = doc => fbDb.collection('prive').doc(doc);
+
+// Coût usine réel saisi à la main (null = coût calculé)
+function coutReel(q) {
+  const v = tdbCoutsReels[q.id];
+  return v != null ? v : (q.coutFournisseurManuel != null ? q.coutFournisseurManuel : null);
+}
+
+async function chargerDonneesPrivees() {
   try {
-    const d = await fbDb.collection('settings').doc('tableau_bord').get();
-    tdbLignesManuelles = (d.exists && d.data().lignes) || [];
-    tdbCharges = (d.exists && d.data().charges) || [];
-  } catch (e) { console.error(e); tdbLignesManuelles = []; tdbCharges = []; }
+    await migrerDonneesPrivees();
+    const [tb, cr] = await Promise.all([refPrive('tableau_bord').get(), refPrive('couts_reels').get()]);
+    tdbCoutsReels = (cr.exists && cr.data().couts) || {};
+    tdbLignesManuelles = (tb.exists && tb.data().lignes) || [];
+    tdbCharges = (tb.exists && tb.data().charges) || [];
+    return true;
+  } catch (e) {
+    // Ne jamais partir d'une liste vide après un échec : la sauvegarde suivante effacerait tout
+    console.error('Données privées :', e);
+    tdbLignesManuelles = null; tdbCharges = null;
+    return false;
+  }
+}
+
+// Déplace les anciennes données (settings/tableau_bord et coût sur les devis) vers « prive ».
+// Sauvegarde, copie, relecture, puis seulement suppression des anciennes.
+async function migrerDonneesPrivees() {
+  const ancienRef = fbDb.collection('settings').doc('tableau_bord');
+  const ancien = await ancienRef.get();
+  const devis = (appCache.quotes || []).filter(q => q.coutFournisseurManuel !== undefined);
+  if (!ancien.exists && !devis.length) return;
+
+  const lignes = (ancien.exists && ancien.data().lignes) || [];
+  const charges = (ancien.exists && ancien.data().charges) || [];
+  const couts = {};
+  devis.forEach(q => { if (q.coutFournisseurManuel != null) couts[q.id] = q.coutFournisseurManuel; });
+  await refPrive('sauvegarde_' + Date.now()).set({ date: new Date().toISOString(), lignes, charges, couts });
+
+  const [tb, cr] = await Promise.all([refPrive('tableau_bord').get(), refPrive('couts_reels').get()]);
+  const cle = o => JSON.stringify(Object.keys(o).sort().map(k => [k, o[k]]));
+  const ajouter = (actuels, nouveaux) => { const deja = new Set(actuels.map(cle)); return [...actuels, ...nouveaux.filter(n => !deja.has(cle(n)))]; };
+  const tbF = { lignes: ajouter((tb.exists && tb.data().lignes) || [], lignes), charges: ajouter((tb.exists && tb.data().charges) || [], charges) };
+  const crF = { ...couts, ...((cr.exists && cr.data().couts) || {}) };
+  await refPrive('tableau_bord').set(tbF, { merge: true });
+  await refPrive('couts_reels').set({ couts: crF }, { merge: true });
+
+  const [tb2, cr2] = await Promise.all([refPrive('tableau_bord').get({ source: 'server' }), refPrive('couts_reels').get({ source: 'server' })]);
+  const ok = tb2.exists && cr2.exists && (tb2.data().lignes || []).length === tbF.lignes.length
+    && (tb2.data().charges || []).length === tbF.charges.length
+    && Object.keys(couts).every(id => (cr2.data().couts || {})[id] != null);
+  if (!ok) throw new Error('Copie incomplète, anciennes données conservées');
+
+  if (ancien.exists) await ancienRef.delete();
+  for (const q of devis) {
+    await fbDb.collection('quotes').doc(q.id).update({ coutFournisseurManuel: firebase.firestore.FieldValue.delete() });
+    delete q.coutFournisseurManuel;
+  }
+}
+
+async function tdbChargerManuel() {
+  if (tdbLignesManuelles !== null && tdbCharges !== null) return true;
+  return chargerDonneesPrivees();
 }
 async function tdbSauverManuel() {
-  await fbDb.collection('settings').doc('tableau_bord').set({ lignes: tdbLignesManuelles, charges: tdbCharges }, { merge: true });
+  if (tdbLignesManuelles === null || tdbCharges === null) throw new Error('données non chargées, recharge la page');
+  await refPrive('tableau_bord').set({ lignes: tdbLignesManuelles, charges: tdbCharges }, { merge: true });
 }
 
 // Marge d'un dossier : HT facturé − coûts fournisseurs − rétrocommission
@@ -4060,8 +4121,8 @@ function tdbMarge(q) {
     const base = tdbR2(ht - (servicesHtDevis(q) || 0));
     retro = tdbR2(base - base / pro.coeffVente);
   }
-  if (q.coutFournisseurManuel != null) {
-    const cout = tdbR2(q.coutFournisseurManuel);
+  if (coutReel(q) != null) {
+    const cout = tdbR2(coutReel(q));
     return { ht, cout, retro, marge: tdbR2(ht - cout - retro), manuel: true, coutCalc: cf ? tdbR2(cf.coutTotal) : null };
   }
   if (!cf) return { ht, cout: null, retro, marge: null };
@@ -4127,7 +4188,10 @@ async function renderTableauDeBord() {
   const root = document.getElementById('tdb-root'); if (!root) return;
   tdbStyles();
   if (!root.innerHTML) root.innerHTML = '<div style="padding:30px;color:#8a7f72">Chargement…</div>';
-  await tdbChargerManuel();
+  if (!await tdbChargerManuel()) {
+    root.innerHTML = '<div class="panel warn">Impossible de charger les charges et les coûts réels. Rien n\'a été perdu : recharge la page.</div>';
+    return;
+  }
   try { if (typeof aLoad === 'function') await aLoad(); } catch (e) {}
   const db = getDB();
   const { out, nonDates } = tdbEcritures();
@@ -4204,7 +4268,7 @@ async function renderTableauDeBord() {
     <div style="height:6px;background:#f3ede4;border-radius:3px;margin-top:3px"><div style="height:6px;width:${v/catMax*100}%;background:#c9776c;border-radius:3px"></div></div></div>`).join('') || '<div style="color:#8a7f72;font-size:.84rem">Aucune charge saisie cette année.</div>';
 
   const carnetRows = carnet.sort((a,b) => (a.pose||'z').localeCompare(b.pose||'z')).map(c => `<tr>
-    <td>${tdbClient(c.q)}</td><td>${c.q.refChantier||''}</td><td>${c.pose ? new Date(c.pose).toLocaleDateString('fr-FR') : '—'}</td>
+    <td>${tdbClient(c.q)}</td><td>${c.q.client?.ref||''}</td><td>${c.pose ? new Date(c.pose).toLocaleDateString('fr-FR') : '—'}</td>
     <td class="r">${tdbEur(c.reste)}</td><td class="r"><button class="t-btn sm pri" onclick="tdbMarquerFacture('${c.q.id}')">Marquer facturé</button></td></tr>`).join('')
     || '<tr><td colspan="5" style="color:#8a7f72">Aucune commande en attente de facturation.</td></tr>';
 
@@ -4259,7 +4323,7 @@ async function renderTableauDeBord() {
 async function tdbModifierCout(quoteId) {
   const q = getDB().quotes.find(x => x.id === quoteId); if (!q) return;
   let calc = null; try { const cf = calcCoutsFournisseurs(q); calc = cf ? tdbR2(cf.coutTotal) : null; } catch (e) {}
-  const actuel = q.coutFournisseurManuel != null ? q.coutFournisseurManuel : calc;
+  const actuel = coutReel(q) != null ? coutReel(q) : calc;
   const txt = prompt('Coût fournisseur réel HT (facture usine) pour ' + tdbClient(q) + '\n'
     + (calc != null ? 'Coût calculé par le site : ' + tdbEur(calc) + '\n' : '')
     + 'Laisse vide pour revenir au coût calculé.', actuel != null ? String(actuel).replace('.', ',') : '');
@@ -4267,8 +4331,8 @@ async function tdbModifierCout(quoteId) {
   let val = null;
   if (txt.trim() !== '') { val = parseFloat(txt.replace(/\s/g, '').replace(',', '.')); if (isNaN(val)) { alert('Montant invalide'); return; } val = tdbR2(val); }
   try {
-    await fbDb.collection('quotes').doc(quoteId).update({ coutFournisseurManuel: val });
-    q.coutFournisseurManuel = val;
+    await refPrive('couts_reels').set({ couts: { [quoteId]: val === null ? firebase.firestore.FieldValue.delete() : val } }, { merge: true });
+    if (val === null) delete tdbCoutsReels[quoteId]; else tdbCoutsReels[quoteId] = val;
   } catch (e) { alert('Erreur : ' + e.message); return; }
   if (document.getElementById('tab-tdb')?.classList.contains('active')) renderTableauDeBord();
   const _el = document.getElementById('couts-' + quoteId);
@@ -4279,7 +4343,7 @@ function tdbResultatsRecherche() {
     .sort((a,b) => String(b.factureDateISO||b.createdAt||'').localeCompare(String(a.factureDateISO||a.createdAt||'')));
   const lib = { en_cours:'En cours', devise:'Devisé', commande:'Commandé', facture:'Facturé', cloture:'Clôturé' };
   const rows = qs.map(q => { const g = tdbMarge(q); return `<tr>
-    <td>${tdbClient(q)}</td><td>${q.refChantier||''}</td><td>${lib[q.status]||q.status||''}</td>
+    <td>${tdbClient(q)}</td><td>${q.client?.ref||''}</td><td>${lib[q.status]||q.status||''}</td>
     <td>${q.factureDateISO ? new Date(q.factureDateISO).toLocaleDateString('fr-FR') : '—'}</td>
     <td class="r">${tdbEur(g.ht)}</td><td class="r">${g.cout==null?'?':tdbEur(g.cout)+(g.manuel?' ✋':'')}</td>
     <td class="r">${g.marge==null?'—':tdbEur(g.marge)}</td><td class="r">${g.marge!=null&&g.ht?tdbPctPill(g.marge/g.ht*100):''}</td>
@@ -4363,11 +4427,11 @@ function tdbExportCsv() {
   out.filter(e => new Date(e.iso).getFullYear() === tdbAnnee).sort((a,b) => a.iso.localeCompare(b.iso)).forEach(e => {
     const d = new Date(e.iso);
     lignes.push([d.toLocaleDateString('fr-FR'), TDB_MOIS[d.getMonth()], e.type, e.q ? tdbClient(e.q) : e.libelle,
-      e.q ? (tdbEstPro(e.q) ? 'Cuisiniste' : 'Particulier') : 'Manuel', e.q?.refChantier || '', _f(e.ht), ...(e.q ? (g => [_f(g.cout), _f(g.retro), _f(g.marge)])(tdbMarge(e.q)) : [_f(e.mg?.cout), '', _f(e.mg?.marge)])]);
+      e.q ? (tdbEstPro(e.q) ? 'Cuisiniste' : 'Particulier') : 'Manuel', e.q?.client?.ref || '', _f(e.ht), ...(e.q ? (g => [_f(g.cout), _f(g.retro), _f(g.marge)])(tdbMarge(e.q)) : [_f(e.mg?.cout), '', _f(e.mg?.marge)])]);
   });
   if (tdbFiltre === 'tous') (tdbCharges || []).filter(c => new Date(c.date).getFullYear() === tdbAnnee).forEach(c => { const d = new Date(c.date);
     lignes.push([d.toLocaleDateString('fr-FR'), TDB_MOIS[d.getMonth()], 'Charge ' + (c.categorie||''), c.libelle||'', 'Charge', 'TTC ' + _f(c.ttc) + ' / TVA ' + (c.tva ?? 20) + ' %', '-' + _f(tdbChargesHT(c)), '', '', '-' + _f(tdbChargesHT(c))]); });
-  tdbCarnet().forEach(c => lignes.push(['', 'Carnet', 'Commande', tdbClient(c.q), tdbEstPro(c.q)?'Cuisiniste':'Particulier', c.q.refChantier||'', c.reste.toFixed(2).replace('.', ',')]));
+  tdbCarnet().forEach(c => lignes.push(['', 'Carnet', 'Commande', tdbClient(c.q), tdbEstPro(c.q)?'Cuisiniste':'Particulier', c.q.client?.ref||'', c.reste.toFixed(2).replace('.', ',')]));
   const csv = '\ufeff' + lignes.map(l => l.map(x => '"' + String(x ?? '').replace(/"/g, '""') + '"').join(';')).join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -4731,6 +4795,9 @@ function addCustomLine(quoteId) {
   const pu = parseFloat(document.getElementById('cl-pu-'+quoteId)?.value);
   const pa = parseFloat(document.getElementById('cl-pa-'+quoteId)?.value) || 0;
   if (!label || isNaN(pu) || pu <= 0) { showToast('Renseignez une description et un prix de vente valide'); return; }
+  // Un devis appartenant à un cuisiniste est lisible par lui : jamais de prix d'achat dedans
+  const proprioLigne = (db.quotes[idx].proEmail || '').toLowerCase();
+  if (pa > 0 && proprioLigne && proprioLigne !== ADMIN_EMAIL) { alert('Ce devis appartient à un cuisiniste : laisse le prix d\'achat vide ici et saisis-le avec « ✏️ Coût réel usine ».'); return; }
   if (!db.quotes[idx].lignesCustom) db.quotes[idx].lignesCustom = [];
   db.quotes[idx].lignesCustom.push({ label, pu, ...(pa > 0 ? { pa } : {}) });
   saveDB(db);
