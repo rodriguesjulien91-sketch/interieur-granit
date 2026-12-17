@@ -4060,6 +4060,8 @@ async function chargerDonneesPrivees() {
     tdbCoutsReels = (cr.exists && cr.data().couts) || {};
     tdbLignesManuelles = (tb.exists && tb.data().lignes) || [];
     tdbCharges = (tb.exists && tb.data().charges) || [];
+    tdbRegles = (tb.exists && tb.data().regles) || {};
+    tdbFournisseurs = (tb.exists && tb.data().fournisseurs) || [];
     return true;
   } catch (e) {
     // Ne jamais partir d'une liste vide après un échec : la sauvegarde suivante effacerait tout
@@ -4110,7 +4112,7 @@ async function tdbChargerManuel() {
 }
 async function tdbSauverManuel() {
   if (tdbLignesManuelles === null || tdbCharges === null) throw new Error('données non chargées, recharge la page');
-  await refPrive('tableau_bord').set({ lignes: tdbLignesManuelles, charges: tdbCharges }, { merge: true });
+  await refPrive('tableau_bord').set({ lignes: tdbLignesManuelles, charges: tdbCharges, regles: tdbRegles, fournisseurs: tdbFournisseurs }, { merge: true });
 }
 
 // Marge d'un dossier : HT facturé − coûts fournisseurs − rétrocommission
@@ -4132,7 +4134,7 @@ function tdbMarge(q) {
   return { ht, cout, retro, marge: tdbR2(ht - cout - retro) };
 }
 
-const TDB_CAT_CHARGES = ['Loyer','Véhicule / carburant','Salaires','Sous-traitance','Assurances','Matériel / outillage','Marketing','Comptabilité / banque','Téléphone / logiciels','Autre'];
+const TDB_CAT_CHARGES = ['Loyer','Véhicule / carburant','Salaires','Sous-traitance','Assurances','Matériel / outillage','Marketing','Comptabilité / banque','Téléphone / logiciels','Repas / déplacements','Impôts et taxes','Autre'];
 
 function tdbChargesHT(c) { return tdbR2(c.ttc / (1 + (c.tva ?? 20) / 100)); }
 
@@ -4204,7 +4206,7 @@ async function renderTableauDeBord() {
         if (mg.marge == null) { x.sansPA++; x.marge += e.ht - mg.retro; } else { x.cout += mg.cout; x.marge += mg.marge; } }
       else { x.ht += e.ht; x.cout += e.mg.cout; x.marge += e.mg.marge; }
       x.lignes.push(e); });
-    if (tdbFiltre === 'tous' && !tdbRecherche) (tdbCharges || []).forEach((c, i) => { const d = new Date(c.date); if (d.getFullYear() !== an) return;
+    if (tdbFiltre === 'tous' && !tdbRecherche) (tdbCharges || []).forEach((c, i) => { const d = new Date(c.date); if (c.exclu || d.getFullYear() !== an) return;
       const x = m[d.getMonth()]; x.charges += tdbChargesHT(c); x.chargesTTC += c.ttc; x.ch.push({ ...c, i }); });
     return m; };
   const cur = parMois(tdbAnnee), prev = parMois(tdbAnnee - 1);
@@ -4241,9 +4243,9 @@ async function renderTableauDeBord() {
       <td class="r">${g && g.marge!=null && e.ht ? tdbPctPill(g.marge/e.ht*100) : ''}</td>
       <td class="r">${e.q ? `<button class="t-btn sm" onclick="tdbDefinirDate('${e.q.id}')">📅</button> <button class="t-btn sm" title="Retirer ou supprimer ce dossier" onclick="tdbOuvrirRetrait('${e.q.id}')">🗑</button>` : `<button class="t-btn sm" onclick="tdbSupprimerManuel(${e.manuelIdx})">✕</button>`}</td></tr>`; }).join('')
       || '<tr><td colspan="9" style="color:#8a7f72">Aucune facture ce mois-ci.</td></tr>';
-    const chRows = m.ch.map(c => `<tr><td>${new Date(c.date).toLocaleDateString('fr-FR')}</td><td>${c.categorie||''}</td><td>${c.libelle||''}</td>
+    const chRows = m.ch.map(c => `<tr><td>${new Date(c.date).toLocaleDateString('fr-FR')}</td><td>${c.categorie||''}</td><td>${cftEsc(c.libelle||'')}${c.cle ? ' <span title="Importée du relevé bancaire">🏦</span>' : ''}</td>
       <td class="r">${tdbEur(c.ttc)}</td><td class="r">${c.tva ?? 20} %</td><td class="r">${tdbEur(tdbChargesHT(c))}</td>
-      <td class="r"><button class="t-btn sm" onclick="tdbSupprimerCharge(${c.i})">✕</button></td></tr>`).join('')
+      <td class="r" style="white-space:nowrap"><button class="t-btn sm" title="Modifier" onclick="tdbModifierCharge(${c.i})">✏️</button> <button class="t-btn sm" title="Supprimer" onclick="tdbSupprimerCharge(${c.i})">✕</button></td></tr>`).join('')
       || '<tr><td colspan="7" style="color:#8a7f72">Aucune charge saisie ce mois-ci.</td></tr>';
     const mm = String(tdbMoisOuvert+1).padStart(2,'0');
     detail = `<div class="panel"><h3><span>Ventes — ${TDB_MOIS[tdbMoisOuvert]} ${tdbAnnee}</span>
@@ -4258,13 +4260,13 @@ async function renderTableauDeBord() {
           <select id="tdb-ch-tva"><option value="20">TVA 20 %</option><option value="10">TVA 10 %</option><option value="5.5">TVA 5,5 %</option><option value="0">Sans TVA</option></select>
           <button class="t-btn pri" onclick="tdbAjouterCharge()">+ Ajouter</button>
         </div>
-        <div class="scroll"><table><thead><tr><th>Date</th><th>Catégorie</th><th>Libellé</th><th class="r">TTC</th><th class="r">TVA</th><th class="r">HT</th><th></th></tr></thead><tbody>${chRows}</tbody></table></div></div>` : ''}`;
+        <div class="scroll"><table><thead><tr><th>Date</th><th>Catégorie</th><th>Libellé</th><th class="r">TTC</th><th class="r">TVA</th><th class="r">HT</th><th></th></tr></thead><tbody>${chRows}</tbody></table></div>${tdbIgnoreesHtml(tdbMoisOuvert)}</div>` : ''}`;
   } else {
     detail = '<div class="panel" style="color:#8a7f72;text-align:center">Clique sur un mois (graphique ou tableau) pour voir ses ventes et saisir ses charges.</div>';
   }
 
   // Répartition des charges de l'année
-  const parCat = {}; (tdbCharges||[]).filter(c => new Date(c.date).getFullYear()===tdbAnnee).forEach(c => parCat[c.categorie||'Autre'] = (parCat[c.categorie||'Autre']||0) + tdbChargesHT(c));
+  const parCat = {}; (tdbCharges||[]).filter(c => !c.exclu && new Date(c.date).getFullYear()===tdbAnnee).forEach(c => parCat[c.categorie||'Autre'] = (parCat[c.categorie||'Autre']||0) + tdbChargesHT(c));
   const catMax = Math.max(1, ...Object.values(parCat));
   const catHtml = Object.entries(parCat).sort((a,b)=>b[1]-a[1]).map(([k,v]) => `<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;font-size:.8rem"><span>${k}</span><strong>${tdbEur(v)}</strong></div>
     <div style="height:6px;background:#f3ede4;border-radius:3px;margin-top:3px"><div style="height:6px;width:${v/catMax*100}%;background:#c9776c;border-radius:3px"></div></div></div>`).join('') || '<div style="color:#8a7f72;font-size:.84rem">Aucune charge saisie cette année.</div>';
@@ -4289,6 +4291,7 @@ async function renderTableauDeBord() {
           <option value="part" ${tdbFiltre==='part'?'selected':''}>Particuliers</option>
           ${pros.map(p => `<option value="${p.email}" ${tdbFiltre===p.email?'selected':''}>· ${p.societe||p.email}</option>`).join('')}
         </select>
+        <label class="t-btn pri" tabindex="0" onkeydown="if(event.key==='Enter')this.click()">🏦 Importer un relevé<input type="file" accept=".csv,.txt" hidden onchange="tdbOuvrirReleve(this)"></label>
         <button class="t-btn" onclick="tdbExportCsv()">⬇ Export Excel</button>
       </div></div>
     <div style="position:relative;margin-bottom:16px;">
@@ -4355,6 +4358,258 @@ function tdbResultatsRecherche() {
   return `<div class="panel"><h3>Résultats de recherche — toutes années (${qs.length})</h3><div class="scroll"><table><thead><tr><th>Client</th><th>Réf.</th><th>Statut</th><th>Facturé le</th><th class="r">CA HT</th><th class="r">Coût fourn.</th><th class="r">Marge</th><th class="r">%</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 
+// ═══ IMPORT DU RELEVÉ BANCAIRE (CSV) ═══════════════════════════
+let tdbRegles = {};       // choix mémorisés par libellé (collection « prive »)
+let tdbFournisseurs = []; // noms à ne pas compter deux fois : jamais écrits dans ce fichier, qui est public
+let tdbImport = null;     // opérations en cours de vérification
+
+const bqNorm = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+// Libellé sans numéros ni dates : sert à reconnaître la même dépense le mois suivant
+const bqCle = t => bqNorm(t).split(' ').filter(m => m.length > 1 && !/\d/.test(m)).slice(0, 5).join(' ') || bqNorm(t);
+
+// [motif, raison] : opérations qui ne sont pas des charges du tableau de bord
+const BQ_EXCLUS = [
+  [/\bTVA\b/, 'TVA reversée'],
+  [/\b(VIREMENT|VIR) INTERNE\b|\bCOMPTE A COMPTE\b/, 'Virement interne'],
+  [/\bECH(EANCE)? (DE |DU )?PRET\b|\bREMBOURSEMENT (DE |DU )?PRET\b/, 'Emprunt'],
+  [/\bDIVIDENDES?\b|\bCOMPTE COURANT ASSOCIE\b/, 'Associé']
+];
+// [motif, catégorie, TVA par défaut]
+const BQ_CATEGORIES = [
+  [/\bGOOGLE ADS\b|\bFACEB(OO)?K\b|\bFACEBK\b|\bINSTAGRAM\b|\bMETA (PLATFORMS|ADS)\b/, 'Marketing', 20],
+  [/\bSALAIRES?\b|\bURSSAF\b|\bPRO ?BTP\b|\bCIBTP\b|\bRETRAITE\b|\bPREVOYANCE\b|\bMUTUELLE\b/, 'Salaires', 0],
+  [/\bASSURANCES?\b|\bAXA\b|\bMAAF\b|\bALLIANZ\b|\bBPCE IARD\b|\bGENERALI\b|\bMACIF\b|\bMAIF\b|\bGROUPAMA\b/, 'Assurances', 0],
+  [/\bLOYER\b/, 'Loyer', 20],
+  [/\bTOTAL(ENERGIES)?\b|\bESSO\b|\bSHELL\b|\bAVIA\b|\bCARBURANT\b|\bSTATION\b|\bPEAGE\b|\bVINCI AUTOROUTES\b|\bCOFIROUTE\b|\bAPRR\b|\bSANEF\b|\bULYS\b|\bPARKING\b|\bNORAUTO\b/, 'Véhicule / carburant', 20],
+  [/\bORANGE\b|\bSFR\b|\bBOUYGUES TEL(ECOM)?\b|\bFREE\b|\bOVH\b|\bGOOGLE\b|\bMICROSOFT\b|\bADOBE\b|\bANTHROPIC\b|\bOPENAI\b|\bAPPLE\b|\bCANVA\b|\bGITHUB\b/, 'Téléphone / logiciels', 20],
+  [/\bCROWE\b|\bFIDELIANCE\b|\bPENNYLANE\b|\bEXPERT COMPTABLE\b/, 'Comptabilité / banque', 20],
+  [/\bFRAIS\b|\bCOMMISSIONS?\b|\bAGIOS\b|\bCOTISATION\b/, 'Comptabilité / banque', 0],
+  [/\bLEROY MERLIN\b|\bCASTORAMA\b|\bBRICO\w*\b|\bPOINT P\b|\bWURTH\b|\bFOUSSIER\b|\bHILTI\b|\bKILOUTOU\b|\bLOXAM\b|\bAMAZON\b/, 'Matériel / outillage', 20],
+  [/\bRESTAURANT\b|\bSNCF\b|\bHOTEL\b|\bUBER\b/, 'Repas / déplacements', 10],
+  [/\bDGFIP\b|\bIMPOTS?\b|\bCFE\b|\bTRESOR PUBLIC\b/, 'Impôts et taxes', 0]
+];
+
+function bqEstFournisseur(t) {
+  const colle = t.replace(/ /g, '');
+  return tdbFournisseurs.some(n => { const x = bqNorm(n); return x.length >= 3 && ((' ' + t + ' ').includes(' ' + x + ' ') || (x.length >= 8 && colle.includes(x.replace(/ /g, '')))); });
+}
+function bqClasser(libelle, details) {
+  const regle = tdbRegles[bqCle(libelle)];
+  if (regle) return { categorie: regle.categorie || 'Autre', tva: regle.tva ?? 20, exclu: regle.exclu || '', origine: 'memoire' };
+  const t = bqNorm(libelle + ' ' + (details || ''));
+  let exclu = bqEstFournisseur(t) ? 'Fournisseur (déjà dans la marge)' : (BQ_EXCLUS.find(([m]) => m.test(t)) || [])[1] || '';
+  if (!exclu) {
+    // Commission versée à un cuisiniste : déjà retirée de la marge
+    const pro = Object.values(getDB().users || {}).find(u => u.role === 'pro' && u.coeffVenteActif && bqNorm(u.societe).length >= 5 && (' ' + t + ' ').includes(' ' + bqNorm(u.societe) + ' '));
+    if (pro) exclu = 'Rétrocommission (déjà dans la marge)';
+  }
+  const c = BQ_CATEGORIES.find(([m]) => m.test(t));
+  return { categorie: c ? c[1] : 'Autre', tva: c ? c[2] : 20, exclu, origine: c || exclu ? 'auto' : '' };
+}
+
+function bqMontant(v) {
+  let t = String(v ?? '').replace(/[\s\u00a0\u202f€]/g, '').replace(/\u2212/g, '-').replace(/EUR$/i, '');
+  if (!t) return null;
+  // Le dernier séparateur est la décimale : « 1.234,56 » et « 1,234.56 »
+  if (t.lastIndexOf(',') > t.lastIndexOf('.')) t = t.replace(/\./g, '').replace(',', '.'); else t = t.replace(/,/g, '');
+  return /^[+-]?\d+(\.\d+)?$/.test(t) ? parseFloat(t) : NaN;
+}
+function bqDate(v) {
+  const t = String(v || '').trim();
+  let m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4}|\d{2})(?:\s.*)?$/), a, mo, j;
+  if (m) { j = +m[1]; mo = +m[2]; a = +m[3] < 100 ? 2000 + +m[3] : +m[3]; }
+  else if ((m = t.match(/^(\d{4})-(\d{2})-(\d{2})/))) { a = +m[1]; mo = +m[2]; j = +m[3]; }
+  else return null;
+  const d = new Date(a, mo - 1, j, 12);
+  return d.getMonth() === mo - 1 && d.getDate() === j ? a + '-' + String(mo).padStart(2, '0') + '-' + String(j).padStart(2, '0') : null;
+}
+
+function bqLireCsv(texte) {
+  texte = texte.replace(/^\ufeff/, '');
+  const decoupe = sep => {
+    const lignes = []; let l = [], c = '', g = false;
+    for (let i = 0; i < texte.length; i++) {
+      const x = texte[i];
+      if (g) { if (x === '"') { if (texte[i+1] === '"') { c += '"'; i++; } else g = false; } else c += x; }
+      else if (x === '"' && !c.trim()) { g = true; c = ''; }
+      else if (x === sep) { l.push(c.trim()); c = ''; }
+      else if (x === '\n' || x === '\r') { if (x === '\r' && texte[i+1] === '\n') i++; l.push(c.trim()); lignes.push(l); l = []; c = ''; }
+      else c += x;
+    }
+    if (c || l.length) { l.push(c.trim()); lignes.push(l); }
+    return lignes;
+  };
+  for (const sep of [';', '\t', ',']) {
+    const lignes = decoupe(sep);
+    for (let i = 0; i < Math.min(lignes.length, 25); i++) {
+      const h = lignes[i].map(bqNorm);
+      const trouve = (...ms) => { for (const m of ms) { const k = h.findIndex(x => m.test(x)); if (k >= 0) return k; } return -1; };
+      const col = {
+        date: trouve(/^DATE.*OPERATION/, /^DATE.*COMPTA/, /^DATE$/, /^DATE(?!.*VALEUR)/),
+        lib: trouve(/^LIBELLE SIMPLIFIE/, /^LIBELLE/, /LIBELLE/, /^(DESCRIPTION|LABEL|INTITULE|TIERS)/),
+        debit: trouve(/^DEBIT/), credit: trouve(/^CREDIT/), montant: trouve(/^MONTANT/, /^AMOUNT/)
+      };
+      if (col.date < 0 || col.lib < 0 || (col.debit < 0 && col.montant < 0)) continue;
+      const autres = h.map((x, k) => k).filter(k => k !== col.lib && /LIBELLE|INFORMATION|DETAIL|REFERENCE/.test(h[k]));
+      return { lignes: lignes.slice(i + 1), col, autres };
+    }
+  }
+  return null;
+}
+
+// Transforme le fichier en dépenses ; signale ce qui n'a pas pu être lu
+function bqAnalyser(texte) {
+  const f = bqLireCsv(texte);
+  if (!f) return { erreur: 'colonnes' };
+  const ops = [], vus = {}; let recettes = 0, illisibles = 0;
+  f.lignes.forEach(l => {
+    if (!l.some(x => x)) return;
+    const date = bqDate(l[f.col.date]);
+    const debit = f.col.debit >= 0 ? bqMontant(l[f.col.debit]) : null, credit = f.col.credit >= 0 ? bqMontant(l[f.col.credit]) : null;
+    const brut = f.col.debit >= 0 ? null : bqMontant(l[f.col.montant]);
+    if (!date || [debit, credit, brut].some(x => Number.isNaN(x))) { illisibles++; return; }
+    let sortie;
+    if (f.col.debit >= 0) { if (!debit) { if (credit) recettes++; else illisibles++; return; } sortie = Math.abs(debit); }
+    else { if (!brut) { illisibles++; return; } if (brut > 0) { recettes++; return; } sortie = -brut; }
+    const libelle = (l[f.col.lib] || '').replace(/\s+/g, ' ') || 'Sans libellé';
+    const details = f.autres.map(k => l[k]).filter(Boolean).join(' ');
+    const ttc = Math.round(sortie * 100) / 100;
+    // Deux dépenses identiques le même jour restent distinctes grâce au rang
+    const base = date + '|' + ttc.toFixed(2) + '|' + bqNorm(libelle + ' ' + details).slice(0, 90);
+    vus[base] = (vus[base] || 0) + 1;
+    ops.push({ date, libelle, details, ttc, cle: base + '|' + vus[base] });
+  });
+  return { ops, recettes, illisibles };
+}
+
+async function tdbOuvrirReleve(input) {
+  const fichier = input.files?.[0]; input.value = '';
+  if (!fichier) return;
+  if (!/\.(csv|txt)$/i.test(fichier.name)) { alert('Choisis un fichier CSV. Si ta banque propose plusieurs formats, prends « CSV » (pas PDF ni Excel).'); return; }
+  const octets = await fichier.arrayBuffer();
+  let texte; try { texte = new TextDecoder('utf-8', { fatal: true }).decode(octets); } catch (e) { texte = new TextDecoder('windows-1252').decode(octets); }
+  const r = bqAnalyser(texte);
+  if (r.erreur) { alert('Je ne reconnais pas les colonnes de ce fichier (il faut une date, un libellé et un montant ou un débit). Rien n\'a été importé.'); return; }
+  // Relire les données enregistrées avant de comparer
+  if (!await chargerDonneesPrivees()) { alert('Impossible de relire les charges enregistrées. Recharge la page puis réessaie.'); return; }
+  const connues = new Set(tdbCharges.map(c => c.cle).filter(Boolean));
+  const nouvelles = r.ops.filter(o => !connues.has(o.cle));
+  const manuelles = tdbCharges.filter(c => !c.cle);
+  const trier = o => {
+    Object.assign(o, bqClasser(o.libelle, o.details));
+    const t = new Date(o.date + 'T12:00:00').getTime();
+    if (!o.exclu && manuelles.some(c => Math.abs(c.ttc - o.ttc) < 0.005 && Math.abs(new Date(c.date).getTime() - t) <= 5 * 864e5)) o.exclu = 'Déjà saisie à la main ?';
+  };
+  nouvelles.forEach(trier);
+  nouvelles.sort((a, b) => b.date.localeCompare(a.date));
+  tdbImport = { trier, ops: nouvelles, recettes: r.recettes, illisibles: r.illisibles, deja: r.ops.length - nouvelles.length, nom: fichier.name };
+  tdbAfficherImport();
+}
+
+const bqOptsCat = v => TDB_CAT_CHARGES.map(c => `<option ${c === v ? 'selected' : ''}>${c}</option>`).join('');
+const bqOptsTva = v => [[20, '20 %'], [10, '10 %'], [5.5, '5,5 %'], [0, 'Sans']].map(([x, l]) => `<option value="${x}" ${+v === x ? 'selected' : ''}>${l}</option>`).join('');
+
+function tdbAfficherImport() {
+  document.getElementById('tdb-import')?.remove();
+  const I = tdbImport; if (!I) return;
+  const m = document.createElement('div'); m.id = 'tdb-import';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(20,18,15,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:12px;';
+  const td = 'padding:6px 8px;border-bottom:1px solid #ece5da;';
+  const rows = I.ops.map((o, i) => `<tr id="bq-l-${i}" style="${o.exclu ? 'opacity:.55;' : ''}">
+    <td style="${td}"><input type="checkbox" ${o.exclu ? '' : 'checked'} onchange="tdbImportChange(${i},'compte',this.checked)" aria-label="Compter cette dépense"></td>
+    <td style="${td}white-space:nowrap;">${o.date.split('-').reverse().join('/')}</td>
+    <td style="${td}overflow-wrap:anywhere;">${cftEsc(o.libelle)}<div id="bq-m-${i}" style="font-size:.74rem;color:#a8692a;">${o.exclu ? cftEsc(o.exclu) : (o.origine ? '' : 'À vérifier')}</div></td>
+    <td style="${td}text-align:right;white-space:nowrap;">${tdbEur(o.ttc)}</td>
+    <td style="${td}"><select onchange="tdbImportChange(${i},'categorie',this.value)">${bqOptsCat(o.categorie)}</select></td>
+    <td style="${td}"><select onchange="tdbImportChange(${i},'tva',this.value)">${bqOptsTva(o.tva)}</select></td></tr>`).join('');
+  m.innerHTML = `<div style="background:#fff;border-radius:10px;max-width:1000px;width:100%;max-height:94vh;display:flex;flex-direction:column;color:#1a1814;font-size:.84rem;">
+    <div style="padding:18px 20px 10px;"><h3 style="margin:0 0 4px;">Relevé bancaire — ${I.ops.length} nouvelle(s) dépense(s)</h3>
+      <div style="color:#7a6f62;">${I.deja ? I.deja + ' déjà importée(s) · ' : ''}${I.recettes ? I.recettes + ' encaissement(s) non repris' : ''}</div>
+      ${I.illisibles ? `<div style="color:#b3392f;font-weight:600;margin-top:4px;">⚠️ ${I.illisibles} ligne(s) du fichier n'ont pas pu être lues.</div>` : ''}
+      <div style="color:#7a6f62;margin-top:4px;">Les lignes cochées sont comptées dans tes charges. Tes corrections sont retenues pour les prochains relevés.</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;"><label for="bq-fourn">Fournisseurs déjà dans la marge (séparés par des virgules) :</label>
+      <input id="bq-fourn" value="${cftEsc(tdbFournisseurs.join(', '))}" style="flex:1;min-width:200px;padding:6px 8px;border:1px solid #d8cfc2;border-radius:6px;"><button class="btn btn-secondary btn-sm" onclick="tdbAppliquerFournisseurs()">Appliquer</button></div></div>
+    <div style="overflow:auto;padding:0 20px;flex:1;">${I.ops.length ? `<table style="width:100%;border-collapse:collapse;"><thead><tr style="text-align:left;color:#7a6f62;font-size:.74rem;"><th style="${td}">Compter</th><th style="${td}">Date</th><th style="${td}">Libellé</th><th style="${td}text-align:right;">TTC</th><th style="${td}">Catégorie</th><th style="${td}">TVA</th></tr></thead><tbody>${rows}</tbody></table>` : '<p>Rien de nouveau dans ce relevé.</p>'}</div>
+    <div style="padding:14px 20px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;border-top:1px solid #ece5da;"><strong id="bq-total"></strong>
+      <span style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="tdbFermerImport()">Annuler</button>
+      ${I.ops.length ? '<button class="btn btn-gold btn-sm" id="bq-valider" onclick="tdbValiderImport()">Enregistrer</button>' : ''}</span></div></div>`;
+  document.body.appendChild(m);
+  tdbImportTotal();
+}
+async function tdbAppliquerFournisseurs() {
+  const avant = tdbFournisseurs;
+  tdbFournisseurs = document.getElementById('bq-fourn').value.split(',').map(x => x.trim()).filter(x => bqNorm(x).length >= 3);
+  try { await tdbSauverManuel(); } catch (e) { tdbFournisseurs = avant; alert('Erreur : ' + e.message); return; }
+  tdbImport.ops.filter(o => !o.modifie).forEach(tdbImport.trier);
+  tdbAfficherImport();
+}
+function tdbFermerImport() { tdbImport = null; document.getElementById('tdb-import')?.remove(); renderTableauDeBord(); }
+function tdbImportTotal() {
+  const c = tdbImport.ops.filter(o => !o.exclu), el = document.getElementById('bq-total');
+  if (el) el.textContent = c.length + ' charge(s) comptée(s) : ' + tdbEur(c.reduce((s, o) => s + o.ttc, 0)) + ' TTC';
+}
+function tdbImportChange(i, champ, v) {
+  const o = tdbImport.ops[i];
+  if (champ === 'compte') o.exclu = v ? '' : 'Ignorée'; else o[champ] = champ === 'tva' ? parseFloat(v) : v;
+  o.modifie = true;
+  const l = document.getElementById('bq-l-' + i), m = document.getElementById('bq-m-' + i);
+  if (l) l.style.opacity = o.exclu ? .55 : 1;
+  if (m) m.textContent = o.exclu;
+  tdbImportTotal();
+}
+function bqRetenir(c) { tdbRegles[bqCle(c.libelle)] = { categorie: c.categorie, tva: c.tva, exclu: c.exclu || '' }; }
+
+async function tdbValiderImport() {
+  const b = document.getElementById('bq-valider'); if (b) b.disabled = true;
+  const avant = tdbCharges, regles = { ...tdbRegles };
+  tdbImport.ops.filter(o => o.modifie).forEach(bqRetenir);
+  tdbCharges = [...tdbCharges, ...tdbImport.ops.map(o => ({ date: new Date(o.date + 'T12:00:00').toISOString(), categorie: o.categorie, libelle: o.libelle, ttc: o.ttc, tva: o.tva, cle: o.cle, ...(o.exclu ? { exclu: o.exclu } : {}) }))];
+  try { await tdbSauverManuel(); }
+  catch (e) { tdbCharges = avant; tdbRegles = regles; if (b) b.disabled = false; alert('Rien n\'a été enregistré : ' + e.message); return; }
+  const n = tdbImport.ops.filter(o => !o.exclu).length;
+  tdbFermerImport();
+  showToast('✓ ' + n + ' charge(s) ajoutée(s)');
+}
+
+// Correction d'une charge déjà enregistrée (saisie à la main ou importée)
+function tdbModifierCharge(i) {
+  const c = tdbCharges[i]; if (!c) return;
+  const d = new Date(c.date), iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  document.getElementById('tdb-edit')?.remove();
+  const m = document.createElement('div'); m.id = 'tdb-edit';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(20,18,15,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;';
+  const ch = (l, x) => `<label style="display:block;font-size:.78rem;color:#7a6f62;margin-bottom:10px;">${l}<br>${x}</label>`;
+  const st = 'style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #d8cfc2;border-radius:6px;"';
+  m.innerHTML = `<div style="background:#fff;border-radius:10px;max-width:420px;width:100%;padding:20px;color:#1a1814;"><h3 style="margin:0 0 12px;">Modifier la charge</h3>
+    ${ch('Date', `<input type="date" id="ec-date" value="${iso}" ${st}>`)}${ch('Libellé', `<input id="ec-lib" value="${cftEsc(c.libelle || '')}" ${st}>`)}
+    ${ch('Montant TTC', `<input id="ec-ttc" inputmode="decimal" value="${String(c.ttc).replace('.', ',')}" ${st}>`)}
+    ${ch('Catégorie', `<select id="ec-cat" ${st}>${bqOptsCat(c.categorie)}</select>`)}${ch('TVA', `<select id="ec-tva" ${st}>${bqOptsTva(c.tva ?? 20)}</select>`)}
+    <div style="display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-secondary btn-sm" onclick="document.getElementById('tdb-edit').remove()">Annuler</button>
+    <button class="btn btn-gold btn-sm" onclick="tdbEnregistrerCharge(${i})">Enregistrer</button></div></div>`;
+  document.body.appendChild(m);
+}
+async function tdbEnregistrerCharge(i) {
+  const v = id => document.getElementById(id).value, ttc = bqMontant(v('ec-ttc'));
+  if (!v('ec-date') || ttc == null || Number.isNaN(ttc)) { alert('Vérifie la date et le montant.'); return; }
+  const c = tdbCharges[i], cat = v('ec-cat'), tva = parseFloat(v('ec-tva'));
+  if (c.cle && (cat !== c.categorie || tva !== c.tva)) bqRetenir({ libelle: c.libelle, categorie: cat, tva, exclu: '' });
+  await tdbMajCharge(i, { date: new Date(v('ec-date') + 'T12:00:00').toISOString(), libelle: v('ec-lib').trim(), ttc: tdbR2(ttc), categorie: cat, tva });
+  document.getElementById('tdb-edit')?.remove();
+}
+async function tdbMajCharge(i, maj) {
+  const avant = tdbCharges[i];
+  tdbCharges[i] = { ...avant, ...maj };
+  try { await tdbSauverManuel(); } catch (e) { tdbCharges[i] = avant; alert('Erreur : ' + e.message); }
+  renderTableauDeBord();
+}
+function tdbIgnoreesHtml(mois) {
+  const l = (tdbCharges || []).map((c, i) => ({ c, i })).filter(({ c }) => { const d = new Date(c.date); return c.exclu && d.getFullYear() === tdbAnnee && d.getMonth() === mois; });
+  if (!l.length) return '';
+  return `<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:.82rem;color:#8a7f72">Opérations du relevé non comptées (${l.length})</summary><div class="scroll"><table>${l.map(({ c, i }) => `<tr>
+    <td>${new Date(c.date).toLocaleDateString('fr-FR')}</td><td>${cftEsc(c.libelle || '')}</td><td>${cftEsc(c.exclu)}</td><td class="r">${tdbEur(c.ttc)}</td>
+    <td class="r"><button class="t-btn sm" onclick="tdbMajCharge(${i}, { exclu: '' })">↩ Compter</button></td></tr>`).join('')}</table></div></details>`;
+}
+
 async function tdbAjouterCharge() {
   const v = id => document.getElementById(id)?.value || '';
   const ttc = parseFloat(v('tdb-ch-ttc').replace(/\s/g,'').replace(',', '.'));
@@ -4364,6 +4619,8 @@ async function tdbAjouterCharge() {
   renderTableauDeBord();
 }
 async function tdbSupprimerCharge(i) {
+  // Une ligne du relevé est seulement écartée, sinon le prochain import la ramènerait
+  if (tdbCharges[i]?.cle) { if (confirm('Ne plus compter cette dépense ?')) await tdbMajCharge(i, { exclu: 'Ignorée' }); return; }
   if (!confirm('Supprimer cette charge ?')) return;
   tdbCharges.splice(i, 1);
   try { await tdbSauverManuel(); } catch (e) { alert('Erreur : ' + e.message); }
@@ -4475,7 +4732,7 @@ function tdbExportCsv() {
     lignes.push([d.toLocaleDateString('fr-FR'), TDB_MOIS[d.getMonth()], e.type, e.q ? tdbClient(e.q) : e.libelle,
       e.q ? (tdbEstPro(e.q) ? 'Cuisiniste' : 'Particulier') : 'Manuel', e.q?.client?.ref || '', _f(e.ht), ...(e.q ? (g => [_f(g.cout), _f(g.retro), _f(g.marge)])(tdbMarge(e.q)) : [_f(e.mg?.cout), '', _f(e.mg?.marge)])]);
   });
-  if (tdbFiltre === 'tous') (tdbCharges || []).filter(c => new Date(c.date).getFullYear() === tdbAnnee).forEach(c => { const d = new Date(c.date);
+  if (tdbFiltre === 'tous') (tdbCharges || []).filter(c => !c.exclu && new Date(c.date).getFullYear() === tdbAnnee).forEach(c => { const d = new Date(c.date);
     lignes.push([d.toLocaleDateString('fr-FR'), TDB_MOIS[d.getMonth()], 'Charge ' + (c.categorie||''), c.libelle||'', 'Charge', 'TTC ' + _f(c.ttc) + ' / TVA ' + (c.tva ?? 20) + ' %', '-' + _f(tdbChargesHT(c)), '', '', '-' + _f(tdbChargesHT(c))]); });
   tdbCarnet().forEach(c => lignes.push(['', 'Carnet', 'Commande', tdbClient(c.q), tdbEstPro(c.q)?'Cuisiniste':'Particulier', c.q.client?.ref||'', c.reste.toFixed(2).replace('.', ',')]));
   const csv = '\ufeff' + lignes.map(l => l.map(x => '"' + String(x ?? '').replace(/"/g, '""') + '"').join(';')).join('\r\n');
